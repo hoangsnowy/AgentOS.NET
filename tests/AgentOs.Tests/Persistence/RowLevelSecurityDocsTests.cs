@@ -54,9 +54,8 @@ public sealed partial class RowLevelSecurityDocsTests
         foreach (var line in body.Split('\n').Where(l => l.TrimStart().StartsWith('-')))
         {
             string? schema = null;
-            foreach (Match name in Quoted().Matches(line))
+            foreach (var value in Quoted().Matches(line).Select(m => m.Groups[1].Value))
             {
-                var value = name.Groups[1].Value;
                 var dot = value.IndexOf('.', StringComparison.Ordinal);
                 if (dot > 0)
                 {
