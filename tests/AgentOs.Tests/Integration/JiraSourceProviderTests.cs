@@ -169,7 +169,7 @@ public sealed class JiraSourceProviderTests
         (await provider.MoveTicketAsync(Ticket(), 12, TicketMilestone.Merged)).ShouldBeTrue();    // "Done" = a transition name
 
         var posts = handler.To(HttpMethod.Post, "/transitions").ToList();
-        posts.Select(p => JsonDocument.Parse(p.Body!).RootElement.GetProperty("transition").GetProperty("id").GetString()).ShouldBe(["21", "31"]);
+        posts.Select(p => JsonElement.Parse(p.Body!).GetProperty("transition").GetProperty("id").GetString()).ShouldBe(["21", "31"]);
     }
 
     [Fact]

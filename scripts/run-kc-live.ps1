@@ -32,7 +32,7 @@ dotnet test --project tests/AgentOs.Tests/AgentOs.Tests.csproj `
 
 $ts = (Get-Date -Format "yyyyMMddTHHmmssZ") -replace ':', ''
 $dest = "docs/transcripts/kc_live/$Mode-$ts"
-$src = "tests/AgentOs.Tests/bin/Release/net10.0/TestResults"
+$src = "tests/AgentOs.Tests/bin/Release/net11.0/TestResults"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
 if (Test-Path "$src/kc_live_summary.md") { Copy-Item "$src/kc_live_summary.md" "$dest/summary.md" }

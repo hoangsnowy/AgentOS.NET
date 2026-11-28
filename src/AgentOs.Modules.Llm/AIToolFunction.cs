@@ -55,7 +55,7 @@ internal sealed class AIToolFunction : AIFunction
         var def = tool.Definition;
         def.Validate();
         // ToolDefinition stores schema as a string for transport; parse it once at construction.
-        _schema = JsonDocument.Parse(def.JsonInputSchema).RootElement.Clone();
+        _schema = JsonElement.Parse(def.JsonInputSchema);
     }
 
     public override string Name => _tool.Definition.Name;

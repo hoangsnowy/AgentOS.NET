@@ -144,14 +144,14 @@ public sealed class BuildVerifier : IBuildVerifier
             await File.WriteAllTextAsync(dest, file.Content, ct).ConfigureAwait(false);
         }
 
-        // ALWAYS synthesize the project — a single zero-dependency SDK-style net10.0 project (no
+        // ALWAYS synthesize the project — a single zero-dependency SDK-style net11.0 project (no
         // PackageReference/Analyzer/ProjectReference, so no build-time package or source generator can be
         // introduced). Any model-authored .csproj was rejected above.
         await File.WriteAllTextAsync(Path.Join(workDir, "AgentOsGenerated.csproj"),
             """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -161,7 +161,7 @@ public sealed class BuildVerifier : IBuildVerifier
 
         // Cut the feed: a project-local nuget.config clearing all package sources, so even if something
         // triggers a restore it cannot reach a remote (or attacker-supplied) feed. A zero-dependency
-        // net10.0 project resolves its framework packs from the SDK install, offline.
+        // net11.0 project resolves its framework packs from the SDK install, offline.
         await File.WriteAllTextAsync(Path.Join(workDir, "nuget.config"),
             """
             <?xml version="1.0" encoding="utf-8"?>

@@ -28,7 +28,7 @@ public enum BuildSandboxMode
 public sealed record BuildVerifierOptions(
     bool Enabled,
     BuildSandboxMode Sandbox = BuildSandboxMode.InProcess,
-    string ContainerImage = "mcr.microsoft.com/dotnet/sdk:10.0",
+    string ContainerImage = "mcr.microsoft.com/dotnet/sdk:11.0",
     double CpuLimit = 2.0,
     string MemoryLimit = "1g",
     int PidsLimit = 256,

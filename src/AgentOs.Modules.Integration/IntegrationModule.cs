@@ -26,7 +26,7 @@ public sealed class IntegrationModule : IModule
         var buildVerifierOptions = new BuildVerifierOptions(
             Enabled: configuration.GetValue("Integration:BuildVerifier:Enabled", !ModuleEnvironment.IsProduction(configuration)),
             Sandbox: configuration.GetValue("Integration:BuildVerifier:Sandbox", BuildSandboxMode.InProcess),
-            ContainerImage: configuration.GetValue("Integration:BuildVerifier:ContainerImage", "mcr.microsoft.com/dotnet/sdk:10.0")!,
+            ContainerImage: configuration.GetValue("Integration:BuildVerifier:ContainerImage", "mcr.microsoft.com/dotnet/sdk:11.0")!,
             CpuLimit: configuration.GetValue("Integration:BuildVerifier:CpuLimit", 2.0),
             MemoryLimit: configuration.GetValue("Integration:BuildVerifier:MemoryLimit", "1g")!,
             PidsLimit: configuration.GetValue("Integration:BuildVerifier:PidsLimit", 256),

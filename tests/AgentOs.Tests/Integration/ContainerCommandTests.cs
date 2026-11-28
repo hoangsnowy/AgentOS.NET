@@ -61,7 +61,7 @@ public sealed class ContainerCommandTests
         Adjacent(cmd, "-w").ShouldBe("/work");
         // the image precedes the in-container command; the SDK image entrypoint isn't `dotnet`, so it
         // must be named explicitly before the build verb.
-        var imageIdx = System.Array.IndexOf(cmd, "mcr.microsoft.com/dotnet/sdk:10.0");
+        var imageIdx = System.Array.IndexOf(cmd, "mcr.microsoft.com/dotnet/sdk:11.0");
         imageIdx.ShouldBeGreaterThan(0);
         cmd[imageIdx + 1].ShouldBe("dotnet");
         cmd[imageIdx + 2].ShouldBe("build");

@@ -1,10 +1,10 @@
 <!--
   Directory.Build.props — common settings for every project in the solution.
-  .NET 10, C# 14, nullable + warnings as errors, modern analyzers.
+  .NET 11, C# 15, nullable + warnings as errors, modern analyzers.
 -->
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

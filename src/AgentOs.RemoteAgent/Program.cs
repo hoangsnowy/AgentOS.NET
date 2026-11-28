@@ -691,9 +691,16 @@ async Task<bool> ApproveAsync(string command, string reason)
         Console.WriteLine($"          {command}");
         Console.Write("[agent] Allow? [y]es / [a]lways this session / [N]o (60 s): ");
         var read = Task.Run(Console.ReadLine);
-        var answer = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) == read
-            ? (await read.ConfigureAwait(false))?.Trim().ToLowerInvariant()
-            : null;
+        // WaitAsync (not WhenAny + Task.Delay) so no timer outlives an early answer (CA2027).
+        string? answer;
+        try
+        {
+            answer = (await read.WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false))?.Trim().ToLowerInvariant();
+        }
+        catch (TimeoutException)
+        {
+            answer = null;
+        }
         Console.WriteLine();
         if (answer == "a") { approvedForSession.Add(command); return true; }
         return answer == "y";

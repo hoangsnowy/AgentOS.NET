@@ -7,6 +7,12 @@
 // unloads) are not counted by the global request limiter. Opening a circuit (/_blazor/negotiate) and the document still
 // are, which is what bounds a flood of new circuits. Measured: the UI E2E suite sends ~370 counted requests a minute as one
 // user, ~180 of them housekeeping; with those counted, the 240/min per-user bucket ran to 27 tokens locally and dry on CI.
+//
+// .NET 11 adds two framework endpoints to the same data source: /_blazor/refresh (the SignalR auth-refresh call a
+// long-lived circuit makes to swap in a renewed principal — public like /negotiate, the hub authenticates the
+// caller itself) and, in Development, /_framework/dotnet-browser-tools/hot-reload-settings.json (the browser tools'
+// static settings document). Framework FILES under /_framework (a last segment with an extension) are static assets:
+// public and not rate-limited. Other /_framework routes (e.g. /_framework/opaque-redirect) keep the fallback policy.
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -27,6 +33,16 @@ internal static class BlazorFrameworkEndpoints
         && (raw.Equals(Prefix, System.StringComparison.OrdinalIgnoreCase)
             || raw.StartsWith(Prefix + "/", System.StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The path the framework serves its own files under (e.g. the Development browser-tools settings).</summary>
+    internal const string FrameworkPrefix = "/_framework/";
+
+    /// <summary>True for a framework file under <c>/_framework/</c> (last segment has an extension) — a static asset,
+    /// not an app route such as <c>/_framework/opaque-redirect</c>.</summary>
+    internal static bool IsFrameworkFile(EndpointBuilder builder) =>
+        builder is RouteEndpointBuilder { RoutePattern.RawText: { } raw }
+        && raw.StartsWith(FrameworkPrefix, System.StringComparison.OrdinalIgnoreCase)
+        && raw.AsSpan(raw.LastIndexOf('/') + 1).Contains('.');
+
     /// <summary>True for the circuit's housekeeping calls the limiter doesn't count (<c>/initializers</c>, <c>/disconnect</c>).</summary>
     internal static bool IsHousekeeping(EndpointBuilder builder) =>
         builder is RouteEndpointBuilder { RoutePattern.RawText: { } raw }
@@ -43,6 +59,11 @@ internal static class BlazorFrameworkEndpoints
         }
         if (IsHousekeeping(builder))
         {
+            builder.Metadata.Add(new DisableRateLimitingAttribute());
+        }
+        if (IsFrameworkFile(builder))
+        {
+            builder.Metadata.Add(new AllowAnonymousAttribute());
             builder.Metadata.Add(new DisableRateLimitingAttribute());
         }
     }
