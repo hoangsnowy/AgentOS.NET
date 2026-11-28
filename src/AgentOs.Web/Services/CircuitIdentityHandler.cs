@@ -12,13 +12,30 @@ using Microsoft.AspNetCore.Components.Server.Circuits;
 namespace AgentOs.Web.Services;
 
 /// <summary>Scoped (one per circuit): wraps each inbound activity in <see cref="AmbientIdentity.Push(string, string?)"/>.</summary>
-internal sealed class CircuitIdentityHandler(AuthenticationStateProvider auth) : CircuitHandler
+internal sealed class CircuitIdentityHandler : CircuitHandler, IDisposable
 {
+    private readonly AuthenticationStateProvider _auth;
+
+    // The circuit's current auth state, kept fresh through AuthenticationStateChanged (BL0013) — a sign-in,
+    // revalidation or sign-out on the circuit replaces it, so an activity never runs with a stale tenant.
+    private Task<AuthenticationState>? _state;
+
+    public CircuitIdentityHandler(AuthenticationStateProvider auth)
+    {
+        ArgumentNullException.ThrowIfNull(auth);
+        _auth = auth;
+        _auth.AuthenticationStateChanged += OnAuthenticationStateChanged;
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> task) => _state = task;
+
+    public void Dispose() => _auth.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
     public override Func<CircuitInboundActivityContext, Task> CreateInboundActivityHandler(Func<CircuitInboundActivityContext, Task> next)
         => async context =>
         {
             // ConfigureAwait(true): the inbound activity MUST continue on the circuit's dispatcher (renderer thread affinity).
-            var state = await auth.GetAuthenticationStateAsync().ConfigureAwait(true);
+            var state = await (_state ??= _auth.GetAuthenticationStateAsync()).ConfigureAwait(true);
             var user = state.User;
             using var _ = user.Identity?.IsAuthenticated == true && user.GetTenantId() is { Length: > 0 } tenant
                 ? AmbientIdentity.PushUser(tenant, user.GetUserId(), user.Identity?.Name)

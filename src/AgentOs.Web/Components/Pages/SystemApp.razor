@@ -179,10 +179,11 @@
     {
         if (firstRender)
         {
-            _theme = await JS.InvokeAsync<string>("agenticTheme.getTheme");
-            _wall = await JS.InvokeAsync<string>("agenticTheme.getWallpaper");
-            _glass = await JS.InvokeAsync<int>("agenticTheme.getGlass");
-            var storedMotion = await JS.InvokeAsync<string>("agenticTheme.getAgentMotion") != "off";
+            // Each read degrades to the current default when JS is unavailable (BL0016 — never tear down the circuit).
+            _theme = await JS.InvokeOrDefaultAsync(_theme, "agenticTheme.getTheme");
+            _wall = await JS.InvokeOrDefaultAsync(_wall, "agenticTheme.getWallpaper");
+            _glass = await JS.InvokeOrDefaultAsync(_glass, "agenticTheme.getGlass");
+            var storedMotion = await JS.InvokeOrDefaultAsync<string?>(null, "agenticTheme.getAgentMotion") != "off";
             // A click that landed while preferences were loading wins over the stored value it would otherwise undo.
             if (!_agentMotionTouched) { _agentMotion = storedMotion; }
 
@@ -192,8 +193,8 @@
             _autoMin = WM.AutoMinimizeOnBlur;
 
             // Clock prefs (default: 24h on, seconds on).
-            _clock24 = (await JS.InvokeAsync<string?>("localStorage.getItem", "pref-clock-24h")) != "0";
-            _clockSeconds = (await JS.InvokeAsync<string?>("localStorage.getItem", "pref-clock-seconds")) != "0";
+            _clock24 = (await JS.InvokeOrDefaultAsync<string?>(null, "localStorage.getItem", "pref-clock-24h")) != "0";
+            _clockSeconds = (await JS.InvokeOrDefaultAsync<string?>(null, "localStorage.getItem", "pref-clock-seconds")) != "0";
 
             UpdatePreview();
             _restored = true;
@@ -219,7 +220,7 @@
     {
         _clock24 = v;
         UpdatePreview();
-        await JS.InvokeVoidAsync("localStorage.setItem", "pref-clock-24h", v ? "1" : "0");
+        await JS.TryInvokeVoidAsync("localStorage.setItem", "pref-clock-24h", v ? "1" : "0");
         // Nudge the TopBar (singleton WM event drives a shell-wide re-render).
         WM.NotifyClockPrefsChanged();
     }
@@ -228,7 +229,7 @@
     {
         _clockSeconds = v;
         UpdatePreview();
-        await JS.InvokeVoidAsync("localStorage.setItem", "pref-clock-seconds", v ? "1" : "0");
+        await JS.TryInvokeVoidAsync("localStorage.setItem", "pref-clock-seconds", v ? "1" : "0");
         WM.NotifyClockPrefsChanged();
     }
 
@@ -236,29 +237,29 @@
     {
         _notifs = v;
         Toasts.ShowToasts = v;
-        await JS.InvokeVoidAsync("localStorage.setItem", "pref-show-toasts", v ? "1" : "0");
+        await JS.TryInvokeVoidAsync("localStorage.setItem", "pref-show-toasts", v ? "1" : "0");
     }
 
     private async Task OnFocusChanged(bool v)
     {
         _focus = v;
         Toasts.FocusMode = v;
-        await JS.InvokeVoidAsync("localStorage.setItem", "pref-focus", v ? "1" : "0");
+        await JS.TryInvokeVoidAsync("localStorage.setItem", "pref-focus", v ? "1" : "0");
     }
 
     private async Task OnAutoMinChanged(bool v)
     {
         _autoMin = v;
         WM.AutoMinimizeOnBlur = v;
-        await JS.InvokeVoidAsync("localStorage.setItem", "pref-auto-min", v ? "1" : "0");
+        await JS.TryInvokeVoidAsync("localStorage.setItem", "pref-auto-min", v ? "1" : "0");
     }
 
     private async Task OnThemeChanged(ChangeEventArgs e)
     {
         _theme = e.Value?.ToString() ?? "light";
         // Paired apply (flips the enterprise wallpaper to match) — identical to the TopBar toggle.
-        await JS.InvokeVoidAsync("agenticTheme.applyThemePaired", _theme);
-        _wall = await JS.InvokeAsync<string>("agenticTheme.getWallpaper");
+        await JS.TryInvokeVoidAsync("agenticTheme.applyThemePaired", _theme);
+        _wall = await JS.InvokeOrDefaultAsync(_wall, "agenticTheme.getWallpaper");
         WM.NotifyThemeChanged();   // keep the TopBar sun/moon icon in sync
     }
 
@@ -278,7 +279,7 @@
     private async Task OnWallpaperChanged(ChangeEventArgs e)
     {
         _wall = e.Value?.ToString() ?? "enterprise-light";
-        await JS.InvokeVoidAsync("agenticTheme.applyWallpaper", _wall);
+        await JS.TryInvokeVoidAsync("agenticTheme.applyWallpaper", _wall);
     }
 
     private async Task OnGlassChanged(ChangeEventArgs e)
@@ -286,7 +287,7 @@
         if (int.TryParse(e.Value?.ToString(), out var v))
         {
             _glass = v;
-            await JS.InvokeVoidAsync("agenticTheme.applyGlass", _glass);
+            await JS.TryInvokeVoidAsync("agenticTheme.applyGlass", _glass);
         }
     }
 
@@ -294,7 +295,7 @@
     {
         _agentMotionTouched = true;
         _agentMotion = v;
-        await JS.InvokeVoidAsync("agenticTheme.applyAgentMotion", v ? "on" : "off");
+        await JS.TryInvokeVoidAsync("agenticTheme.applyAgentMotion", v ? "on" : "off");
     }
 
     // Sign-out is a POST with an antiforgery token (GAP-19) — AccountSignOut submits the form App.razor renders.

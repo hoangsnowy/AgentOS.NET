@@ -135,7 +135,7 @@ public sealed class AutopilotJiraEndToEndTests
         (await TicketWrites.MoveAsync(sp, board, repo, 12, TicketMilestone.Merged)).ShouldBeTrue();
 
         var transitions = _jiraHttp.To(HttpMethod.Post, "/issue/SHOP-12/transitions")
-            .Select(r => JsonDocument.Parse(r.Body!).RootElement.GetProperty("transition").GetProperty("id").GetString()).ToList();
+            .Select(r => JsonElement.Parse(r.Body!).GetProperty("transition").GetProperty("id").GetString()).ToList();
         transitions.ShouldBe(["21", "31"]);   // Start work → In Progress, then Done
         _jiraHttp.To(HttpMethod.Post, "/issue/SHOP-12/remotelink").ShouldHaveSingleItem();
         _jiraHttp.To(HttpMethod.Post, "/issue/SHOP-12/comment").ShouldHaveSingleItem();

@@ -51,7 +51,7 @@ public sealed class SignupErrorsTests
         code.ShouldBe(status);
         body.ShouldNotContain("agentic-internal");
         body.ShouldNotContain("errorMessage");
-        JsonDocument.Parse(body).RootElement.GetProperty("error").GetString().ShouldBe(message);
+        JsonElement.Parse(body).GetProperty("error").GetString().ShouldBe(message);
         var logged = logs.ShouldHaveSingleItem();
         logged.Level.ShouldBe(LogLevel.Error);
         logged.Exception.ShouldNotBeNull();
@@ -64,7 +64,7 @@ public sealed class SignupErrorsTests
         var (code, body, logs) = await RegisterAsync(new InvalidOperationException("Username is required."));
 
         code.ShouldBe(StatusCodes.Status400BadRequest);
-        JsonDocument.Parse(body).RootElement.GetProperty("error").GetString().ShouldBe("Username is required.");
+        JsonElement.Parse(body).GetProperty("error").GetString().ShouldBe("Username is required.");
         logs.ShouldBeEmpty();
     }
 

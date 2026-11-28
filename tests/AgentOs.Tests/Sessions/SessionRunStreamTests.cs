@@ -122,8 +122,8 @@ public sealed class SessionRunStreamTests
         await Task.Delay(80);
         cts.Cancel();
 
-        var finished = await Task.WhenAny(sub, Task.Delay(TimeSpan.FromSeconds(2)));
-        finished.ShouldBe(sub, "cancellation should end the subscription enumeration");
-        try { await sub; } catch (OperationCanceledException ex) { _ = ex.Message; } // expected on stream stop
+        // Cancellation should end the subscription enumeration: a hang fails with a TimeoutException
+        // (WaitAsync, not WhenAny + Task.Delay, so no timer outlives the test — CA2027).
+        try { await sub.WaitAsync(TimeSpan.FromSeconds(2)); } catch (OperationCanceledException ex) { _ = ex.Message; } // expected on stream stop
     }
 }

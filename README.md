@@ -59,7 +59,7 @@ with its own DI surface, EF Core context and Postgres schema, so any one can lat
 
 ## Quick start
 
-Prerequisites: **.NET 10 SDK** (pinned in `global.json`). Docker only for the full stack.
+Prerequisites: **.NET 11 SDK** (pinned in `global.json`). Docker only for the full stack.
 
 ### 1 — Standalone desktop (one command, no Docker, no API keys)
 

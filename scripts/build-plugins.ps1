@@ -17,7 +17,7 @@ $proj = Join-Path $root 'samples/AgentOs.Plugins.Sample/AgentOs.Plugins.Sample.c
 Write-Host "Building sample plugin ($Configuration)..."
 dotnet build $proj -c $Configuration --nologo | Out-Host
 
-$dll = Join-Path $root "samples/AgentOs.Plugins.Sample/bin/$Configuration/net10.0/AgentOs.Plugins.Sample.dll"
+$dll = Join-Path $root "samples/AgentOs.Plugins.Sample/bin/$Configuration/net11.0/AgentOs.Plugins.Sample.dll"
 if (-not (Test-Path $dll)) { throw "Plugin DLL not found: $dll" }
 
 foreach ($hostDir in @('src/AgentOs.Api/plugins', 'src/AgentOs.Web/plugins')) {
