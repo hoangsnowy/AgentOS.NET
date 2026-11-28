@@ -105,9 +105,10 @@ public sealed class SignupErrorsTests
         var signup = Substitute.For<ITenantSignupService>();
         signup.SignupAsync(Arg.Any<TenantSignupRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         var logs = new FakeLogCollector();
+        using var provider = new FakeLoggerProvider(logs);   // disposed after the app (declared first)
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.AddProvider(new FakeLoggerProvider(logs));
+        builder.Logging.AddProvider(provider);
         builder.Services.AddSingleton(Substitute.For<ITenantsRepository>());
         builder.Services.AddSingleton(Substitute.For<IKeycloakAdminClient>());
         builder.Services.AddSingleton(Substitute.For<IAuditLog>());
