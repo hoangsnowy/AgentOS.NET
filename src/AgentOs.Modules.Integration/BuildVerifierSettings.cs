@@ -65,7 +65,7 @@ public sealed class BuildVerifierSettings(BuildVerifierOptions defaults) : ISett
             DefaultValue = defaults.ContainerImage,
             Scope = SettingScope.Platform,
             Validator = ValidateImage,
-            Help = "Container image used for builds (e.g. mcr.microsoft.com/dotnet/sdk:10.0).",
+            Help = "Container image used for builds (e.g. mcr.microsoft.com/dotnet/sdk:11.0).",
         };
         yield return new(CpuLimit, SettingKind.Number, Category, "CPU limit")
         {

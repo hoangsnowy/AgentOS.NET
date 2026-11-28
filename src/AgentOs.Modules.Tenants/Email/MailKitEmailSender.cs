@@ -8,6 +8,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.SharedKernel.Logging;
+using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Logging;
@@ -64,7 +65,7 @@ public sealed class MailKitEmailSender : IEmailSender
             {
                 await client.AuthenticateAsync(_options.User, _options.Password, ct).ConfigureAwait(false);
             }
-            await client.SendAsync(message, ct).ConfigureAwait(false);
+            await client.SendAsync(new SendRequest(message), ct).ConfigureAwait(false);
             await client.DisconnectAsync(quit: true, ct).ConfigureAwait(false);
             // Recipient address is PII — deliberately not logged; subject is enough to correlate.
             _logger.LogInformation("Email '{Subject}' sent via {Host}:{Port}",

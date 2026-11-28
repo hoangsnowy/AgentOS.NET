@@ -35,6 +35,11 @@ using Aspire.Hosting.Azure;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
+// Aspire 17 Project Resource v2: the hosts are added by path (relative to this AppHost's directory) with
+// AddDotnetProject — the Projects.* metadata of the obsolete Aspire.AppHost.Sdk is gone (ASPIRE012).
+const string ApiProject = "../../src/AgentOs.Api/AgentOs.Api.csproj";
+const string WebProject = "../../src/AgentOs.Web/AgentOs.Web.csproj";
+
 // Run mode = local `dotnet run` (single-F5 dev stack). Publish mode = `azd`/manifest generation for the
 // cloud. Dev-only affordances (theme bind-mount, MailHog, Web Development pin) are gated to run mode.
 var isPublish = builder.ExecutionContext.IsPublishMode;
@@ -127,11 +132,11 @@ else
 // --- API ---
 var api = (stack.IsLab && !isPublish
         // Lab: its own https port, not the launch profile's 5080 (which the dev stack owns).
-        ? builder.AddProject<Projects.AgentOs_Api>("api", launchProfileName: null)
+        ? builder.AddDotnetProject("api", ApiProject, o => o.ExcludeLaunchProfile = true)
             .WithHttpsEndpoint(port: stack.Port(5080), name: "https")
             // No launch profile → set what it provided (otherwise the Api boots as Production and exits).
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
-        : builder.AddProject<Projects.AgentOs_Api>("api"))
+        : builder.AddDotnetProject("api", ApiProject))
     .WithReference(db).WaitFor(db)
     .WithReference(keycloak).WaitFor(keycloak)
     .WithEnvironment("Auth__Keycloak__Authority", stack.IsLab && !isPublish
@@ -154,7 +159,7 @@ else { api.WithExternalHttpEndpoints(); }   // cloud: health smoke + Scalar need
 // The Web must be reachable at EXACTLY https://localhost:5180 (lab: 6180) in run mode — both are hard-wired
 // into the Keycloak realm's redirectUris, so any other scheme/port/origin breaks OIDC login. Make that
 // binding the single source of truth, with no possibility of a port clash:
-//   • launchProfileName: null     — ignore launchSettings (its "http" profile pins http://localhost:5180,
+//   • ExcludeLaunchProfile = true — ignore launchSettings (its "http" profile pins http://localhost:5180,
 //                                    which otherwise wins and makes Kestrel serve plain HTTP → the
 //                                    browser gets ERR_SSL_PROTOCOL_ERROR and OIDC builds a http://
 //                                    redirect_uri the realm rejects ('Invalid parameter: redirect_uri').
@@ -162,7 +167,7 @@ else { api.WithExternalHttpEndpoints(); }   // cloud: health smoke + Scalar need
 //                                    reverse-proxy in front), so nothing else contends for 5180 and the
 //                                    request origin the app sees IS https://localhost:5180 → the OIDC
 //                                    redirect_uri matches the realm with no forwarded-header juggling.
-var web = builder.AddProject<Projects.AgentOs_Web>("web", launchProfileName: null);
+var web = builder.AddDotnetProject("web", WebProject, o => o.ExcludeLaunchProfile = true);
 if (!isPublish)
 {
     // Run mode: pin EXACTLY https://localhost:5180 — lab 6180 (see comment above).

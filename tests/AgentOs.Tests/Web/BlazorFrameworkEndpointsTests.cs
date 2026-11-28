@@ -22,6 +22,10 @@ public sealed class BlazorFrameworkEndpointsTests
     [InlineData("/_blazor/negotiate", true)]
     [InlineData("/_blazor/initializers/", true)]
     [InlineData("/_blazor/disconnect/", true)]
+    [InlineData("/_blazor/refresh", true)]
+    [InlineData("/_framework/dotnet-browser-tools/hot-reload-settings.json", true)]
+    [InlineData("/_framework/opaque-redirect", false)]   // a framework route, not a file — keeps the fallback
+    [InlineData("/_frameworkish", false)]
     [InlineData("/_blazorish", false)]
     [InlineData("/", false)]
     [InlineData("/settings", false)]
@@ -37,6 +41,7 @@ public sealed class BlazorFrameworkEndpointsTests
     [Theory]
     [InlineData("/_blazor/initializers/", true)]
     [InlineData("/_blazor/disconnect/", true)]
+    [InlineData("/_framework/dotnet-browser-tools/hot-reload-settings.json", true)] // a static framework file
     [InlineData("/_blazor/negotiate", false)] // opening a circuit is what the limiter bounds
     [InlineData("/_blazor", false)]           // transport on an open connection is exempted by the limiter itself
     [InlineData("/settings", false)]

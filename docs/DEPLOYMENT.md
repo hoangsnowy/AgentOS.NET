@@ -11,7 +11,7 @@ the whole app model (API + Web + Keycloak + managed Postgres + Container Apps en
 ## Prerequisites
 
 - [Azure Developer CLI (`azd`)](https://aka.ms/azd) v1.9+ and [Azure CLI (`az`)](https://aka.ms/azcli)
-- .NET 10 SDK
+- .NET 11 SDK
 - Docker (azd builds container images locally before pushing to ACR)
 - Azure subscription with permission to create resource groups + role assignments (Owner or
   Contributor + User Access Administrator — `azd` needs to assign roles to managed identities)

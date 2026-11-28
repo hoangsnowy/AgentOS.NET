@@ -427,7 +427,7 @@ as one fixed dev user, so production-sized per-user buckets would throttle a UI 
 | `Workspaces:AllowedHosts` | empty | Self-hosted GitHub Enterprise / Azure DevOps Server hosts, comma-separated (atop `SsrfGuard`; public provider hosts always allowed). |
 | `Integration:BuildVerifier:Enabled` | `false` in Production | Lets agents compile generated code. |
 | `Integration:BuildVerifier:Sandbox` | `InProcess` (Dev) | `Container` = ephemeral no-network `docker run`. Locked to `Container` in Production. |
-| `Integration:BuildVerifier:ContainerImage` | `mcr.microsoft.com/dotnet/sdk:10.0` | Allow-listed image reference — never a docker flag. |
+| `Integration:BuildVerifier:ContainerImage` | `mcr.microsoft.com/dotnet/sdk:11.0` | Allow-listed image reference — never a docker flag. |
 | `Integration:BuildVerifier:CpuLimit` / `MemoryLimit` / `PidsLimit` | `2.0` / `1g` / `256` | Container quotas. |
 | `Integration:BuildVerifier:TimeoutSeconds` | `90` | Process tree killed on overrun. |
 

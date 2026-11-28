@@ -12,7 +12,7 @@ AgentOS.NET ships as two container images, **Api** and **Web**, built by
 
 The images are built the same way `azd` builds them for Azure Container Apps — SDK containers
 (`dotnet publish -t:PublishContainer`, `EnableSdkContainerSupport` in the Api / Web csproj) on
-`mcr.microsoft.com/dotnet/aspnet:10.0`, non-root (uid 1654), port 8080 — so a released image is what a
+`mcr.microsoft.com/dotnet/aspnet:11.0`, non-root (uid 1654), port 8080 — so a released image is what a
 deploy runs. The `Dockerfile` / `Dockerfile.web` at the repo root are for local `docker build` only.
 
 ## Versioning (SemVer 2.0)
