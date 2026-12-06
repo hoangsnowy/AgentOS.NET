@@ -22,6 +22,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain.Configuration;
 using AgentOs.Modules.Tenants.Persistence;
+using AgentOs.SharedKernel.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -272,6 +273,9 @@ internal sealed partial class ApiTokenService(
             _ = ApiTokenFormat.HashEquals(ApiTokenFormat.Hash(token, DummySalt), ApiTokenFormat.Hash(token, DummySalt));
             return null;
         }
+        // RLS stage 2 (ADR-0012): from here on the flow acts for the token's own tenant — authentication runs before the
+        // request has a principal, so "no tenant" would otherwise see (and write) nothing in the tenant tables.
+        using var bound = RowLevelSecurity.TenantScope(entity.TenantId);
         var now = clock.GetUtcNow();
         var refusal = !ApiTokenFormat.HashEquals(ApiTokenFormat.Hash(token, entity.Salt), entity.TokenHash) ? "wrong secret"
             : entity.RevokedAtUtc is not null ? "revoked"

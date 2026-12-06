@@ -1,5 +1,5 @@
 {
-  "openapi": "3.1.1",
+  "openapi": "3.2.0",
   "info": {
     "title": "AgentOS.NET API",
     "description": "Versioned REST API of AgentOS.NET. Authenticate with \u0060Authorization: Bearer \u003Ctoken\u003E\u0060 \u2014 a Keycloak access token (people) or an AgentOS.NET API token \u0060aos_\u2026\u0060 (personal tokens and service accounts, created in Settings \u203A API tokens; scopes: read = GET, run = also POST/PUT/PATCH/DELETE, admin = also tenant-admin routes). The unversioned routes (the same paths without \u0060/v1\u0060) are deprecated and answer with \u0060Deprecation\u0060, \u0060Sunset\u0060 and \u0060Link: rel=\u0022successor-version\u0022\u0060 headers; see https://github.com/hoangsnowy/AgentOS.NET/blob/main/docs/API.md#deprecation-policy.",
@@ -238,7 +238,7 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "Mint a signup invitation URL for the tenant (admin only)",
+        "summary": "Create a single-use, email-bound invitation URL for the tenant (admin only)",
         "operationId": "TenantsCreateInvitation",
         "parameters": [
           {
@@ -260,6 +260,73 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "List the tenant\u0027s invitations and their state (tenant Admin only)",
+        "operationId": "TenantsListInvitations",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenantId}/invitations/{invitationId}/revoke": {
+      "post": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "Revoke an unused invitation (tenant Admin only)",
+        "operationId": "TenantsRevokeInvitation",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invitationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -477,6 +544,30 @@
                 "string"
               ],
               "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenantId}/audit/verify": {
+      "get": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "Verify the tenant\u0027s tamper-evident audit chain (tenant Admin only)",
+        "operationId": "TenantsAuditVerify",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -749,22 +840,22 @@
               }
             }
           },
-          "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PipelineResult"
-                }
-              }
-            }
-          },
           "400": {
             "description": "Bad Request",
             "content": {
               "application/problem\u002Bjson": {
                 "schema": {
                   "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineResult"
                 }
               }
             }
@@ -2862,16 +2953,10 @@
   ],
   "tags": [
     {
-      "name": "Meta"
-    },
-    {
-      "name": "Settings"
-    },
-    {
-      "name": "Tenants"
-    },
-    {
       "name": "Agents"
+    },
+    {
+      "name": "DesignReviewEndpoints"
     },
     {
       "name": "History"
@@ -2880,16 +2965,22 @@
       "name": "Mcp"
     },
     {
-      "name": "WorkspaceEndpoints"
+      "name": "Meta"
     },
     {
       "name": "SessionEndpoints"
     },
     {
+      "name": "Settings"
+    },
+    {
+      "name": "Tenants"
+    },
+    {
       "name": "TicketFileEndpoints"
     },
     {
-      "name": "DesignReviewEndpoints"
+      "name": "WorkspaceEndpoints"
     }
   ]
 }
