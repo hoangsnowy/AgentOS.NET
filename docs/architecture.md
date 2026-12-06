@@ -4,7 +4,7 @@
 > render on GitHub and in most Markdown viewers. Verified against the code on 2026-10-17
 > (csproj references, host module sets, hub mapping).
 
-AgentOS.NET is a **.NET 10 modular monolith**: every feature is a self-contained `IModule` that
+AgentOS.NET is a **.NET 11 modular monolith**: every feature is a self-contained `IModule` that
 references **`AgentOs.Domain` + `AgentOs.SharedKernel` only**, owns its DbContext + Postgres schema
 + migration history, and is wired into a host by one `AddModulesFromAssemblies(...)` call. Two
 composition roots ship the product: the **Api** (minimal API + `/mcp` + the SignalR hub) and the

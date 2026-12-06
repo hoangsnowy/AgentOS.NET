@@ -27,6 +27,12 @@ namespace AgentOs.Tests.Llm;
 
 public sealed class VendorProvidersTests
 {
+    // [InlineData] can't carry a decimal, so prices arrive as double literals. .NET 11 converts double → decimal
+    // exactly ((decimal)0.1 == 0.1000000000000000055511151231m), so go through the shortest round-trip text
+    // instead — the decimal the literal was written as.
+    private static decimal Money(double literal) =>
+        decimal.Parse(literal.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+
     [Theory]
     [InlineData("OpenAI", "gpt-5.5", null, "gpt-5.5")]
     [InlineData("OpenAI", "o3-pro", null, "o3-pro")]
@@ -87,7 +93,7 @@ public sealed class VendorProvidersTests
     public void Cost_VendorModelsArePriced_IncludingGrokLongContext(string model, int input, int output, double expected)
     {
         CostCalculator.IsKnown(model).ShouldBeTrue();
-        CostCalculator.Calculate(model, input, output).ShouldBe((decimal)expected);
+        CostCalculator.Calculate(model, input, output).ShouldBe(Money(expected));
     }
 
     [Fact]

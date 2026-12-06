@@ -3,6 +3,7 @@
 
 using System;
 using System.Threading.Tasks;
+using AgentOs.Web.Shell.Services;
 using Microsoft.JSInterop;
 
 namespace AgentOs.Web.Auth;
@@ -14,9 +15,13 @@ public static class AccountSignOut
     public const string JsFunction = "agentosAccount.signOut";
 
     /// <summary>Sign the current user out (POST /account/logout with the page's antiforgery token).</summary>
+    /// <remarks>
+    /// Guarded (BL0016): when the browser side is already gone (disconnected circuit, prerender) there is no page
+    /// to submit from, and the reconnect reloads the page anyway — so a failure must not tear the circuit down.
+    /// </remarks>
     public static async Task SubmitAsync(IJSRuntime js)
     {
         ArgumentNullException.ThrowIfNull(js);
-        await js.InvokeVoidAsync(JsFunction);
+        await js.TryInvokeVoidAsync(JsFunction);
     }
 }

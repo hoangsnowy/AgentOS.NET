@@ -181,6 +181,7 @@ public sealed class HostSecurityTests
             "/_blazor/disconnect/",
             "/_blazor/initializers/",
             "/_blazor/negotiate",
+            "/_blazor/refresh",   // .NET 11: the circuit hub's auth-refresh call (the hub authenticates it itself)
             "/account/login",
             "/account/logout",
             "/account/signin-failed",

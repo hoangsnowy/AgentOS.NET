@@ -93,7 +93,7 @@ public sealed class AzureDevOpsBoardsTests
         tickets.Items.Select(t => t.Number).ShouldBe([42, 41]);    // WIQL's order (newest change first)
         var wiql = handler.To(HttpMethod.Post, "/_apis/wit/wiql").Single();
         wiql.Url.AbsolutePath.ShouldBe("/contoso/Shop/_apis/wit/wiql");
-        JsonDocument.Parse(wiql.Body!).RootElement.GetProperty("query").GetString().ShouldNotBeNull().ShouldContain("[System.AreaPath] UNDER 'Shop\\Checkout'");
+        JsonElement.Parse(wiql.Body!).GetProperty("query").GetString().ShouldNotBeNull().ShouldContain("[System.AreaPath] UNDER 'Shop\\Checkout'");
         handler.To(HttpMethod.Get, "/_apis/wit/workitems?ids=").Single().Url.Query.ShouldContain("ids=42,41");
         handler.Requests.ShouldAllBe(r => r.Authorization == "Basic " + Convert.ToBase64String(Encoding.ASCII.GetBytes(":ado-pat")));
     }

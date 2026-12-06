@@ -65,7 +65,7 @@ CI: `.github/workflows/ci.yml` runs `restore → build Release → test` on Ubun
 
 ## Architecture
 
-Modular monolith. Solution file is **`AgentOs.slnx`** (the .NET 10 XML format). Each module is an `AgentOs.Modules.*` class library that **references `AgentOs.Domain` + `AgentOs.SharedKernel` only**; cross-module references are explicit and minimal (e.g. `Llm → AppConfig`, `Integration → Tools`). Hosts (`Api`, `Web`) reference every module and wire them with one `services.AddModulesFromAssemblies(cfg, …)` call + `await app.Services.InitializeModulesAsync()` + `app.MapVersionedModuleEndpoints()` (the Api: every module REST route under `/v1` plus its deprecated unversioned twin; SignalR hubs implement `IProtocolEndpointModule` and stay at their own path — see [docs/API.md](docs/API.md)) — no per-module wiring in `Program.cs`.
+Modular monolith. Solution file is **`AgentOs.slnx`** (the .NET XML solution format). Each module is an `AgentOs.Modules.*` class library that **references `AgentOs.Domain` + `AgentOs.SharedKernel` only**; cross-module references are explicit and minimal (e.g. `Llm → AppConfig`, `Integration → Tools`). Hosts (`Api`, `Web`) reference every module and wire them with one `services.AddModulesFromAssemblies(cfg, …)` call + `await app.Services.InitializeModulesAsync()` + `app.MapVersionedModuleEndpoints()` (the Api: every module REST route under `/v1` plus its deprecated unversioned twin; SignalR hubs implement `IProtocolEndpointModule` and stay at their own path — see [docs/API.md](docs/API.md)) — no per-module wiring in `Program.cs`.
 
 | Project | Role |
 |---|---|
@@ -108,7 +108,7 @@ Agents call **tools** through the gateway: `LlmRequest.Tools = ["build_verifier"
 
 ## Conventions
 
-**.NET 10 / C# 14**, pinned via `global.json`. `Directory.Build.props` sets `TreatWarningsAsErrors=true`, `Nullable=enable`, `AnalysisLevel=latest-recommended`, `InvariantGlobalization=true` (Api overrides to `false`).
+**.NET 11 / C# 15**, pinned via `global.json`. `Directory.Build.props` sets `TreatWarningsAsErrors=true`, `Nullable=enable`, `AnalysisLevel=latest-recommended`, `InvariantGlobalization=true` (Api overrides to `false`).
 
 **Analyzer suppressions** (see `Directory.Build.props`): `CA1848` + `CA1873` solution-wide (LoggerMessage delegates) — remove before v1.0. The test project additionally suppresses `CA1707`, `CA1816`, `CA1859`, `xUnit1051`. Modules expose internals via `InternalsVisibleTo("AgentOs.Tests")` where tests need them; `.editorconfig` marks `**/Migrations/*.cs` as `generated_code`.
 
@@ -207,8 +207,8 @@ The owner's standing instructions. They apply to every change; the execution pla
 - **A running app locks its build output.** Stop the standalone Web / AppHost before `dotnet build`, or the
   build fails with MSB3021 — and an E2E run against stale binaries proves nothing. The lab runs from its own
   git worktree so dev rebuilds never touch it.
-- **Aspire:** `AddProject(..., launchProfileName: null)` drops the launch profile's
-  `ASPNETCORE_ENVIRONMENT` — set it explicitly (the lab Api otherwise boots as Production and exits). An
+- **Aspire:** `AddDotnetProject(..., o => o.ExcludeLaunchProfile = true)` (Aspire 17; formerly
+  `AddProject(..., launchProfileName: null)`) drops the launch profile's `ASPNETCORE_ENVIRONMENT` — set it explicitly (the lab Api otherwise boots as Production and exits). An
   existing Keycloak realm is never re-imported — sync changes through the admin API (`lab.ps1` does).
 - **Recurring CodeQL notes:**
   - `cs/linq/missed-where`: a `foreach` whose body is one `if (x is T)` → use `OfType<T>()`/`Where`.

@@ -10,6 +10,12 @@ namespace AgentOs.Tests.Llm;
 
 public class CostCalculatorTests
 {
+    // [InlineData] can't carry a decimal, so prices arrive as double literals. .NET 11 converts double → decimal
+    // exactly ((decimal)0.1 == 0.1000000000000000055511151231m), so go through the shortest round-trip text
+    // instead — the decimal the literal was written as.
+    private static decimal Money(double literal) =>
+        decimal.Parse(literal.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+
     [Theory]
     // model, $/1M in, $/1M out → 1M in + 1M out
     [InlineData("claude-fable-5-1", 60.00)]
@@ -26,7 +32,7 @@ public class CostCalculatorTests
     [InlineData("gpt-5-nano", 0.45)]
     [InlineData("o3", 10.00)]
     public void Calculate_KnownModel_1MIn1MOut_UsesListPrice(string model, double expected)
-        => CostCalculator.Calculate(model, 1_000_000, 1_000_000).ShouldBe((decimal)expected);
+        => CostCalculator.Calculate(model, 1_000_000, 1_000_000).ShouldBe(Money(expected));
 
     [Fact]
     public void Calculate_ClaudeHaiku45_1KIn1KOut_Returns0006Usd()
@@ -78,7 +84,7 @@ public class CostCalculatorTests
     [InlineData("claude-sonnet-5-5", 0.10)]  // explicit 0.05× rate
     [InlineData("gpt-4.1", 0.50)]            // OpenAI published cached-input rate
     public void Calculate_CacheRead_UsesModelSpecificRate(string model, double perMillion)
-        => CostCalculator.Calculate(model, 0, 0, cacheReadTokens: 1_000_000, cacheWriteTokens: 0).ShouldBe((decimal)perMillion);
+        => CostCalculator.Calculate(model, 0, 0, cacheReadTokens: 1_000_000, cacheWriteTokens: 0).ShouldBe(Money(perMillion));
 
     [Theory]
     // Tiered models priced on a short prompt (below their long-context threshold): 10k in + 10k out.

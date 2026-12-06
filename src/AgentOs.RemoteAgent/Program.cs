@@ -349,7 +349,8 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
         : scoped ? [.. profile.DefaultArgs, .. AgentOs.RemoteAgent.ScopedAutonomy.ArgsFor(cmd)]
         : profile.DefaultArgs;
     // The model the agent's profile picked (Settings → Agent profiles) — `--model` for claude, `-m` for codex (CliModel.cs).
-    var modelFlags = AgentOs.RemoteAgent.CliModel.Flags(cmd, request.Model, args);
+    var modelFlags = AgentOs.RemoteAgent.CliModel.Flags(cmd, request.Model, args,
+        Environment.GetEnvironmentVariable(AgentOs.RemoteAgent.CliModel.ClaudeFallbackVariable) ?? AgentOs.RemoteAgent.CliModel.DefaultClaudeFallback);
     args = [.. args, .. modelFlags];
     // Claude with the runner's own flags streams its events, so the Board can show what it is doing (CliProgress.cs).
     // A custom REMOTE_AGENT_ARGS keeps exactly what the operator asked for.
@@ -690,9 +691,16 @@ async Task<bool> ApproveAsync(string command, string reason)
         Console.WriteLine($"          {command}");
         Console.Write("[agent] Allow? [y]es / [a]lways this session / [N]o (60 s): ");
         var read = Task.Run(Console.ReadLine);
-        var answer = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) == read
-            ? (await read.ConfigureAwait(false))?.Trim().ToLowerInvariant()
-            : null;
+        // WaitAsync (not WhenAny + Task.Delay) so no timer outlives an early answer (CA2027).
+        string? answer;
+        try
+        {
+            answer = (await read.WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false))?.Trim().ToLowerInvariant();
+        }
+        catch (TimeoutException)
+        {
+            answer = null;
+        }
         Console.WriteLine();
         if (answer == "a") { approvedForSession.Add(command); return true; }
         return answer == "y";
