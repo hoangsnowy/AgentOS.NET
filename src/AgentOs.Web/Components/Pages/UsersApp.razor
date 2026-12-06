@@ -504,12 +504,9 @@ else
     }
 
     /// <summary>The words on an invitation's role cell — the same three roles the invite form offers.</summary>
-    private static string RoleLabel(string? role) => role switch
-    {
-        "admin" => "Admin",
-        "approver" => "Approver",
-        _ => "Member",
-    };
+    // RBAC v2: an invitation carries any assignable role (viewer · developer · approver · auditor · admin) — label it as
+    // the Members table does; only a row with no role is the pre-RBAC member.
+    private static string RoleLabel(string? role) => string.IsNullOrWhiteSpace(role) ? UserRoles.Label(UserRoles.LegacyMember) : UserRoles.Label(role);
 
     private async Task LoadMembersAsync()
     {
