@@ -144,3 +144,44 @@ asset (recurrence of a finding class drops, proven by the A/B arm).
 
 **Priority (owner, 2026-12-06):** build Thư viện cờ (VNChess) first and improve AgentOS.NET step by step from what that
 dogfooding shows — gaps above are picked up when the VNChess work needs them, not as a separate roadmap push.
+
+## Update — the second half of the SDLC: release, operate, close the loop (2026-12-06)
+
+AgentOS.NET goes ticket → verified, merged PR and stops at merge. Compared against coding agents (Devin, Copilot +
+Agentic Workflows, Cursor Bugbot/Automations, Claude Code, Codex, Jules, Factory, OpenHands) and SRE/ops agents (Azure
+SRE Agent, AWS Ops Agent, Datadog Bits, Sentry Seer, PagerDuty, New Relic Autopilot, Resolve.ai, Cleric, incident.io,
+Harness, GitLab Duo, Rovo Dev, Vercel Agent) from 2026 vendor sources (vendor claims, not benchmarks).
+
+**Nobody closes the whole loop.** Coding agents end at an open PR (an alert comes in via webhook/MCP, a fix PR comes
+out). SRE agents read production and triage well but hand the fix to a separate coding agent. The pieces that are
+unclaimed or weakest: **release preparation** (only Rovo Dev's Agentic Pipelines writes release notes), **verification
+on the deployed environment** at ticket granularity (Harness AI Verification during rollout, AWS sandbox tests
+pre-deploy), and **confirming the fix in production** then closing or reopening the ticket (no one ships it as an
+agent step; New Relic only claims it). Every SRE agent is SaaS-only (Azure SRE Agent in 3 regions, AWS in Agent Spaces),
+and the evidence chain from signal → ticket → PR → deploy → confirmation spans 2–3 vendors.
+
+**Open ground for AgentOS.NET:** self-hosted / on-prem; one per-tenant evidence chain through the whole loop; .NET +
+App Insights/OTel + Azure DevOps Environments; and fix-verified rate / change-failure rate / MTTR as metrics.
+
+**Build in this order (each reuses what exists):**
+1. **Release agent after merge** — merged tickets/PRs since the last tag → semver, changelog, release notes, tag /
+   GitHub Release (or ADO tag + release note), behind approval, recorded as evidence.
+2. **Deploy verification with the Testing agent** — trigger the project's own pipeline (GitHub `workflow_dispatch` /
+   Environments, ADO pipelines / Environments), wait for the deployment, run smoke/E2E (Playwright) against the deployed
+   URL, gate promotion through our approvals + the platform's environment approvals; rollback = redeploy the previous
+   release (we trigger CD, we don't become a CD engine).
+3. **Operate module — read-only signal connectors as `ITool`s behind `IToolGateway`**: App Insights / Log Analytics
+   (KQL), Sentry, an OTel backend (Grafana Tempo/Loki/Prometheus); Datadog / New Relic through their MCP servers.
+   Per-tenant credentials, every query logged as evidence, signals tied to the release/deploy markers from step 2.
+4. **Production issue → ticket with evidence → the existing Coding flow** — dedupe on the error fingerprint; attach
+   stack trace, release, suspect commits, affected users; approvals → Coding/Reviewer/Testing → PR.
+5. **Confirm in production + learn** — after the fix release deploys, watch the fingerprint for a window / N releases;
+   close the ticket with evidence or reopen on regression; record the outcome in project memory and DORA-style metrics.
+
+**Integrate, don't build:** observability storage/alerting/dashboards; paging, on-call and status pages (take their
+webhooks); the CD engine, canaries and feature flags (trigger and observe only); autonomous infrastructure mitigation
+(consume Azure SRE Agent / AWS Ops Agent output — they already file ADO work items / GitHub issues we can ingest);
+error grouping and RCA-grade correlation (use Sentry's / Datadog's).
+
+**Natural first dogfood:** Thư viện cờ's VPS deployment (#129 merged) — release + deploy verification + its real
+production errors drive steps 1–5 on a live app.
