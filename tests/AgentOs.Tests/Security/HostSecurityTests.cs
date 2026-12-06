@@ -106,10 +106,10 @@ public sealed class HostSecurityTests
     // Routes that are, by design, open to ANY signed-in caller whatever their role — reviewed (RBAC v2). Adding one here
     // is a decision, not a fix for a failing test: almost every route belongs behind a perm:* policy.
     // Web: the desktop's pages and Blazor's framework routes — every app inside gates itself through the matrix
-    // (DesktopApp.Requires, WindowHost, the pages' own checks).
+    // (DesktopApp.Requires, WindowHost, the pages' own checks). .NET 11 maps Razor pages for HEAD as well as GET.
     private static readonly string[] WebAuthenticatedOnly =
     [
-        "GET /_framework/opaque-redirect", "GET|HEAD {**path:file}", "GET|POST /", "GET|POST /_/components", "GET|POST /settings",
+        "GET /_framework/opaque-redirect", "GET|HEAD {**path:file}", "GET|HEAD|POST /", "GET|HEAD|POST /_/components", "GET|HEAD|POST /settings",
     ];
 
     // Api: /tenants/me reports the caller's own tenant, roles and permissions — meaningful for every role.

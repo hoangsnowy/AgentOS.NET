@@ -76,7 +76,7 @@ public sealed class DesktopGatingTests
     [InlineData("export", "auditor", false)]
     [InlineData("add model key", "approver", false)]
     public void ShellActions_AreGatedByPermission(string query, string role, bool offered)
-        => ShellActions.Find(query, PermissionMatrix.For(role)).Any().ShouldBe(offered);
+        => (ShellActions.Find(query, PermissionMatrix.For(role)).Count > 0).ShouldBe(offered);
 
     [Theory]
     [InlineData("audit log", "auditor", true)]
@@ -86,7 +86,7 @@ public sealed class DesktopGatingTests
     [InlineData("api token", "admin", true)]
     [InlineData("theme", "viewer", true)]
     public void SettingsSearch_OffersAPageOnlyToWhoHoldsItsPermission(string query, string role, bool offered)
-        => SettingsSearch.Find(query, [], PermissionMatrix.For(role), isPlatformAdmin: false).Any().ShouldBe(offered);
+        => (SettingsSearch.Find(query, [], PermissionMatrix.For(role), isPlatformAdmin: false).Count > 0).ShouldBe(offered);
 
     [Fact]
     public void Gate_PlatformPagesNeedPlatformAdmin_RegardlessOfTenantPermissions()
