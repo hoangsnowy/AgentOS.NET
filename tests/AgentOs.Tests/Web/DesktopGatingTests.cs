@@ -17,8 +17,10 @@ public sealed class DesktopGatingTests
     private static string[] AppsFor(string role) =>
         [.. AppCatalog.VisibleAll(PermissionMatrix.For(role)).Select(a => a.Key)];
 
-    private static readonly string[] AdminApps = ["users", "evidence", "tokens", "data", "audit", "policy", "prompts", "agents", "mcp"];
-    private static readonly string[] EveryoneApps = ["home", "workflow", "board", "insights", "settings", "terminal", "files", "plugins", "system"];
+    private static readonly string[] AdminApps = ["users", "evidence", "data", "audit", "policy", "prompts", "agents", "mcp"];
+    // E1.3: API tokens is open to every role — personal tokens act as their owner (capped at the owner's role);
+    // service accounts and the admin scope stay behind ManageApiTokens inside the app and the service.
+    private static readonly string[] EveryoneApps = ["home", "workflow", "board", "insights", "settings", "terminal", "files", "plugins", "system", "tokens"];
 
     [Theory]
     [InlineData("viewer")]
@@ -71,7 +73,7 @@ public sealed class DesktopGatingTests
     [Theory]
     [InlineData("invite", "admin", true)]
     [InlineData("invite", "auditor", false)]
-    [InlineData("api token", "developer", false)]
+    [InlineData("api token", "viewer", true)]
     [InlineData("export", "admin", true)]
     [InlineData("export", "auditor", false)]
     [InlineData("add model key", "approver", false)]
@@ -84,6 +86,7 @@ public sealed class DesktopGatingTests
     [InlineData("tool calls", "auditor", true)]
     [InlineData("invite", "auditor", false)]
     [InlineData("api token", "admin", true)]
+    [InlineData("api token", "viewer", true)]
     [InlineData("theme", "viewer", true)]
     public void SettingsSearch_OffersAPageOnlyToWhoHoldsItsPermission(string query, string role, bool offered)
         => (SettingsSearch.Find(query, [], PermissionMatrix.For(role), isPlatformAdmin: false).Count > 0).ShouldBe(offered);

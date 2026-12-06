@@ -4,6 +4,10 @@
 // matrix implies: 401 anonymous, 403 when the role lacks the permission, anything else when it has it (the stubbed
 // services behind an allowed call may still answer 400/404 — authorization already passed). Per-board isolation runs
 // through the real WorkspaceAccess over the in-memory membership store.
+// E1.3 composition: the routes are mapped exactly as the Api maps them — under /v1 AND as the deprecated unversioned twin
+// (ApiVersioning.MapVersioned) — and every case runs on both paths. An API-token caller (auth_method=api_token + scope
+// claim) also passes the real ApiTokenScopeMiddleware: allowed iff the matrix grants the permission AND the scope allows
+// the method.
 
 using System;
 using System.Collections.Generic;
@@ -28,6 +32,7 @@ using AgentOs.Modules.Sessions.Persistence.Entities;
 using AgentOs.Modules.Tenants;
 using AgentOs.Modules.Tenants.Email;
 using AgentOs.Modules.Tenants.Endpoints;
+using AgentOs.Modules.Tenants.ApiTokens;
 using AgentOs.Modules.Tenants.Keycloak;
 using AgentOs.Modules.Workspaces;
 using AgentOs.Modules.Workspaces.Access;
@@ -35,6 +40,7 @@ using AgentOs.Modules.Workspaces.Endpoints;
 using AgentOs.Modules.Workspaces.Persistence;
 using AgentOs.Modules.Workspaces.Persistence.Entities;
 using AgentOs.Modules.Workspaces.Security;
+using AgentOs.SharedKernel.Http;
 using AgentOs.SharedKernel.Identity;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -122,11 +128,16 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
             }
         });
         _app.UseAuthentication();
+        _app.UseApiTokenScopes();   // E1.3: as in the Api — between authentication and authorization
         _app.UseAuthorization();
-        _app.MapTenantEndpoints();
-        _app.MapWorkspaceEndpoints();
-        _app.MapSessionEndpoints();
-        _app.MapSettingsEndpoints();
+        // As the Api maps module routes: /v1/<route> plus the deprecated unversioned twin.
+        _app.MapVersioned(routes =>
+        {
+            routes.MapTenantEndpoints();
+            routes.MapWorkspaceEndpoints();
+            routes.MapSessionEndpoints();
+            routes.MapSettingsEndpoints();
+        });
         await _app.StartAsync();
         _client = _app.GetTestClient();
 
@@ -140,7 +151,8 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         if (_app is not null) { await _app.DisposeAsync(); }
     }
 
-    private async Task<HttpStatusCode> SendAsync(string? roles, HttpMethod method, string path, object? body = null, string user = "u1")
+    private async Task<HttpStatusCode> SendAsync(string? roles, HttpMethod method, string path, object? body = null, string user = "u1",
+        string? tokenScope = null)
     {
         using var request = new HttpRequestMessage(method, path);
         if (roles is not null)
@@ -148,6 +160,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
             request.Headers.Add(HeaderAuth.RolesHeader, roles);
             request.Headers.Add(HeaderAuth.UserHeader, user);
         }
+        if (tokenScope is not null) { request.Headers.Add(HeaderAuth.ScopeHeader, tokenScope); }
         if (body is not null) { request.Content = JsonContent.Create(body); }
         using var response = await _client!.SendAsync(request, TestContext.Current.CancellationToken);
         return response.StatusCode;
@@ -181,11 +194,15 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
     public static TheoryData<string, string, Permission> Routes()
     {
         var data = new TheoryData<string, string, Permission>();
-        foreach (var (method, path, required) in RouteTable) { data.Add(method, path, required); }
+        foreach (var (method, path, required) in RouteTable)
+        {
+            data.Add(method, path, required);
+            data.Add(method, "/v1" + path, required);
+        }
         return data;
     }
 
-    private static object? BodyFor(string method, string path) => (method, path) switch
+    private static object? BodyFor(string method, string path) => (method, path.StartsWith("/v1/", StringComparison.Ordinal) ? path[3..] : path) switch
     {
         ("PATCH", _) => new { roles = ViewerOnly },
         ("PUT", _) => new { role = "viewer" },
@@ -215,6 +232,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
             foreach (var (method, path, required) in RouteTable)
             {
                 data.Add(role, method, path, required);
+                data.Add(role, method, "/v1" + path, required);   // the /v1 twin is gated identically
             }
         }
         return data;
@@ -233,6 +251,39 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         else
         {
             status.ShouldBe(HttpStatusCode.Forbidden, $"{role} {method} {path}");
+        }
+    }
+
+    public static TheoryData<string, string, string, string, Permission> RoutesByRoleAndTokenScope()
+    {
+        var data = new TheoryData<string, string, string, string, Permission>();
+        foreach (var role in new[] { UserRoles.Viewer, UserRoles.Developer, UserRoles.Auditor, UserRoles.LegacyMember, UserRoles.Admin })
+        {
+            foreach (var scope in ApiTokenScopes.All)
+            {
+                foreach (var (method, path, required) in RouteTable)
+                {
+                    data.Add(role, scope, method, "/v1" + path, required);
+                }
+            }
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(RoutesByRoleAndTokenScope))]
+    public async Task Route_ApiToken_NeedsTheMatrixPermission_AndTheScope(string role, string scope, string method, string path, Permission required)
+    {
+        var status = await SendAsync(role, new HttpMethod(method), path, BodyFor(method, path), tokenScope: scope);
+        var scopeAllows = ApiTokenScopes.Allows(ApiTokenScopes.Format(ApiTokenScopes.Normalize([scope])), ApiTokenScopeMiddleware.RequiredScope(method));
+        if (PermissionMatrix.For(role).Has(required) && scopeAllows)
+        {
+            status.ShouldNotBe(HttpStatusCode.Forbidden, $"{role}/{scope} {method} {path}");
+            status.ShouldNotBe(HttpStatusCode.Unauthorized, $"{role}/{scope} {method} {path}");
+        }
+        else
+        {
+            status.ShouldBe(HttpStatusCode.Forbidden, $"{role}/{scope} {method} {path}");
         }
     }
 
@@ -307,6 +358,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         public const string SchemeName = "header";
         public const string RolesHeader = "X-Test-Roles";
         public const string UserHeader = "X-Test-User";
+        public const string ScopeHeader = "X-Test-Token-Scope";
 
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
@@ -317,6 +369,12 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
                 new(ClaimNames.Tenant, Tenant),
             };
             claims.AddRange(roles.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(r => new Claim(ClaimTypes.Role, r)));
+            if (Request.Headers.TryGetValue(ScopeHeader, out var scope))
+            {
+                // The claims ApiTokenAuthentication.ClaimsFor gives an API-token principal.
+                claims.Add(new Claim(ApiTokenAuthentication.AuthMethodClaim, ApiTokenAuthentication.AuthMethod));
+                claims.Add(new Claim(ApiTokenScopes.ClaimType, ApiTokenScopes.Format(ApiTokenScopes.Normalize([scope.ToString()]))));
+            }
             var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName, ClaimTypes.Name, ClaimTypes.Role));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName)));
         }

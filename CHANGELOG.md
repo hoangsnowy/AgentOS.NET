@@ -50,7 +50,9 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
   Platform settings for platform admins, Autopilot settings and agent run time limits.
 - **RBAC v2** (E1.2): roles viewer · developer · approver · auditor · admin over one permission matrix in code,
   enforced on every endpoint and in the desktop; per-board memberships (Users → Board access) restrict a board
-  to its members; an `IRoleClaimMapper` hook for IdP groups (E1.1).
+  to its members; an `IRoleClaimMapper` hook for IdP groups (E1.1). The matrix gates the `/v1` routes and their
+  deprecated twins alike, and composes with API-token scopes: a personal token carries its owner's role (never more)
+  and is revoked when that member's roles change.
 - **Enterprise basics.** API tokens / service accounts, tenant export + purge (Settings → Data), audit log of
   every settings and config write, workspace rules + versioned agent prompts, per-tenant run admission
   (concurrency + burst), scheduled runs (once or cron).
@@ -67,6 +69,11 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
   and theme, Api, Web and optional Ollama, with the key ring certificate-wrapped and row-level security on by
   default. CI lints and templates the chart and runs a cold install plus an upgrade on kind.
 
+- **API tokens v2 + `/v1` (E1.3).** Personal API tokens for every member and service accounts for admins, scoped
+  `read` / `run` / `admin`, salted-HMAC storage, a platform max-lifetime setting
+  (`Tenants:ApiTokens:MaxLifetimeDays`), use + refusal auditing. The Api serves every route under `/v1` with a
+  published OpenAPI document ([docs/api/openapi-v1.json](docs/api/openapi-v1.json)) and a
+  [deprecation policy](docs/API.md#deprecation-policy). The VS Code extension can store a token and start a run.
 - **Approval policies** (E1.5). Per tenant and per project (Settings › Autopilot › Approvals): a person with the
   new **Approver** role (or an admin) approves the plan, opening the pull request, the change and/or the merge on
   **Board › Tasks › Approvals** — Approve, or Reject with a reason; who and when are recorded and audited
@@ -92,6 +99,12 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
   pipes to and from the CLI; re-connecting a computer replaces its old offline entries.
 - Sign-in cookies are isolated per instance and a failed OIDC callback restarts sign-in instead of erroring.
 - Code-scanning (CodeQL) alerts are cleared as they land, with compiler-enforced twins for their classes.
+
+### Deprecated
+
+- The unversioned Api routes (`/pipeline`, `/runs`, `/tenants/…`, …) — use the same path under `/v1`. They keep
+  working until at least **2027-05-03** and answer with `Deprecation`, `Sunset` and `Link: rel="successor-version"`
+  headers ([docs/API.md](docs/API.md#deprecation-policy)).
 
 ### Security
 
@@ -140,6 +153,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 - RBAC v2: the `workspaces.workspace_members` table is added by the Workspaces module's migration at startup.
   Existing `member` users keep their access (alias = developer + manage boards); new invitations default
   to `developer`. Existing Keycloak realms get the new roles (incl. E1.5's `approver`) from the azd post-deploy hook, the Helm realm job, `lab.ps1`, or on first assignment.
+- Existing API tokens keep working — the `AddApiTokenScopesAndSalt` migration gives them scopes from their old
+  role and they stay service accounts; scripts calling the unversioned Api routes should move to `/v1`.
 - Invitation links minted before invitations became single-use rows stop working — send new ones.
 - Audit events recorded before the hash chain stay readable but are reported as "not chained"; the chain starts
   with the next event.

@@ -423,6 +423,7 @@ as one fixed dev user, so production-sized per-user buckets would throttle a UI 
 | Key | Default | Notes |
 |---|---|---|
 | `RemoteAgent:AutoApprove` | `false` (Production locked) | Unattended remote execution. |
+| `Tenants:ApiTokens:MaxLifetimeDays` | `366` (platform, 1–1825) | Longest expiry a new personal token or service-account token may get (Settings → Platform → Safety). Existing tokens keep their expiry. See [API.md](API.md#api-tokens). |
 | `Tenants:OpenSignup` | `true` in Development, else `false` | Lets anyone create a new workspace (and become its admin) from `/signup` / `POST /tenants/register`. Invitations always work. Pin it with `Settings:Locks:Tenants:OpenSignup`. |
 | `Tools:EnforceByDefault` | `true` in Production, else `false` | Fail-closed tool policy. |
 | `Workspaces:AllowedHosts` | empty | Self-hosted GitHub Enterprise / Azure DevOps Server hosts, comma-separated (atop `SsrfGuard`; public provider hosts always allowed). |
@@ -457,7 +458,7 @@ buttons are hidden or disabled; every handler re-checks). Roles are Keycloak rea
 | `ManageWorkspaces` — connect/remove boards + repos, Autopilot | | | | | ✓ |
 | `ManageMembers` — invite, roles, board memberships | | | | | ✓ |
 | `ManageSettings` — model keys, agents, prompts, tool policy, MCP | | | | | ✓ |
-| `ManageApiTokens` | | | | | ✓ |
+| `ManageApiTokens` — service accounts, admin-scoped tokens, every member's tokens (personal tokens need no permission) | | | | | ✓ |
 | `ExportData` — tenant export, cost CSV | | | | | ✓ |
 
 **Existing users keep working — role mapping.** No migration is needed:
@@ -469,7 +470,11 @@ buttons are hidden or disabled; every handler re-checks). Roles are Keycloak rea
 | `approver` (E1.5) | `approver` (same realm role). E1.5 assigned `approver` + `member` together; such a user keeps both until an admin picks one role in Users. New approvers get `approver` alone. |
 | `platform-admin` | unchanged, orthogonal (platform-wide settings only; grants nothing tenant-scoped) |
 
-API tokens take the same roles (Settings → API tokens); existing `member` tokens keep the alias.
+API tokens (Settings → API tokens, [API.md](API.md#api-tokens)) carry one of these roles, and the matrix applies to
+them exactly as to a person — on `/v1` and on the deprecated unversioned routes — on top of the token's scope (HTTP
+method). A **personal** token carries its owner's role at creation, never more (an admin's token is `admin` only with
+the admin scope); changing a member's roles revokes their personal tokens. A **service account** gets `admin` with the
+admin scope, otherwise the legacy `member` alias. Existing tokens keep their stored role.
 
 **Per-board (workspace) membership.** **Users → Board access** (or
 `PUT /tenants/{tenantId}/boards/{boardId}/members/{userId}` with `{ "role": "viewer|developer|approver" }`) gives a

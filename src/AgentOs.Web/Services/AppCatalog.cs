@@ -35,7 +35,7 @@ public static class AppCatalog
         // (Workspaces + Sessions were standalone admin windows fully subsumed by Board → deleted.)
         new("users",    "Users",    "user",  "Manage tenant members + roles", "Admin", 880, 600, Pinned: false, ComponentType: typeof(UsersApp), Color: "#e5a50a", Requires: Permission.ManageMembers),
         new("evidence", "Evidence", "scroll",  "Tool-invocation audit trail",   "Admin", 960, 620, Pinned: false, ComponentType: typeof(EvidenceApp), Color: "#c01c28", Requires: Permission.ViewAudit),
-        new("tokens",   "API tokens", "tag", "Service-account tokens for CI, scripts and MCP clients", "Admin", 980, 620, Pinned: false, ComponentType: typeof(ApiTokensApp), Color: "#1c71d8", Requires: Permission.ManageApiTokens),
+        new("tokens",   "API tokens", "tag", "Personal tokens and service accounts for CI, scripts and the VS Code extension", "System", 980, 620, Pinned: false, ComponentType: typeof(ApiTokensApp), Color: "#1c71d8"),   // every role: personal tokens; service accounts gated in the app (ManageApiTokens)
         new("data",     "Data", "floppy-disk", "Export this workspace; platform admins purge tenants", "Admin", 900, 600, Pinned: false, ComponentType: typeof(DataApp), Color: "#26a269", Requires: Permission.ExportData),
         new("audit",    "Audit log", "clock-counter", "Who changed what — settings, members, sign-in", "Admin", 980, 640, Pinned: false, ComponentType: typeof(AuditLogApp), Color: "#865e3c", Requires: Permission.ViewAudit),
         new("policy",   "Policy",   "shield",  "Per-tenant tool allowlist",     "Admin", 900, 620, Pinned: false, ComponentType: typeof(PolicyApp), Color: "#613583", Requires: Permission.ManageSettings),

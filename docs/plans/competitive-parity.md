@@ -95,3 +95,93 @@ code.claude.com/docs/en/monitoring-usage · Codex: developers.openai.com/codex/i
 coverage: virtualizationreview.com/articles/2026/06/05/… (secondary) · OWASP:
 genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026 · Microsoft Agent Framework 1.0:
 devblogs.microsoft.com/agent-framework/microsoft-agent-framework-version-1-0/
+
+## Update — competitive gap review (2026-12-06)
+
+Re-checked against the code on `main` (a833caa, .NET 11) and 2026 vendor sources (Devin, Copilot coding agent /
+Agent HQ / Mission Control, Cursor background agents + self-hosted pools, Claude Code cloud sessions, Codex, Jules,
+Factory, Kiro, Augment, OpenHands, Agno, Microsoft Foundry Agent Service, AWS Bedrock AgentCore, LangSmith, CrewAI).
+Cells not confirmed by a 2026 source were left out rather than guessed.
+
+**Where AgentOS.NET is ahead (verified in code).** One self-hosted install serving many tenants with Postgres RLS,
+export and purge; verification gates before merge (checks → review → acceptance → **design gate from screenshots**,
+ADR-0016 — no competitor gates merges on visual review); repo safety (draft PRs, never the default branch, branch
+protection / rulesets / CODEOWNERS checked before every merge, fail-closed approvals); every tool call governed and
+recorded, including on a member's computer (ADR-0017) + a tamper-evident audit chain; zero server API tokens (the
+member's own Claude / Codex plan); token split fresh / cache read / cache write / output with budgets, OTel and
+dashboards; on-prem / air-gapped; a .NET + Azure DevOps + Jira fit.
+
+**Top gaps (buyer impact × feasibility).**
+
+| # | Gap | Who has it | Effort | Where it fits |
+|---|---|---|---|---|
+| 1 | Headless runner pool in containers (no member's computer needed; always-on Autopilot) | everyone; Cursor self-hosted pools, OpenHands pod per sandbox | M→L | RemoteAgent image + pool registration (Sessions), Helm / ACA jobs |
+| 2 | Corporate SSO (OIDC/SAML brokering) + SCIM deprovisioning | everyone | S + M | Keycloak brokering (E1.1), SCIM in Identity/Tenants (E2.1) |
+| 3 | PR review bot on any PR (inline review, auto-fix CI / review comments) | Bugbot, Copilot code review, Devin Review | M | ReviewAgent + Octokit `CreateReview` / ADO threads |
+| 4 | Slack / Teams chat-ops (start, approve, steer, notify) | Devin, Copilot, Codex, Cursor | M | new Notifications module → `ApprovalGateService` |
+| 5 | Inbound webhooks instead of polling; Linear, GitLab, Bitbucket | Devin | M | Integration (HMAC-verified endpoints) + new `ISourceProvider`s |
+| 6 | Eval harness + published benchmark (QA gate on vs off, $ per merged ticket) | Agno, Foundry, AgentCore, LangSmith | M | `tests/AgentOs.Evals` on Microsoft.Extensions.AI.Evaluation |
+| 7 | Semantic codebase index / repo map | Augment, Devin, Cursor | M | pgvector behind `IMemoryStore`, exposed as a tool + `/mcp` |
+| 8 | Mission control with live steering of running agents | Copilot, Devin, Agno | M | Board/Home + `ISessionRunFeed` + hub message into the live CLI |
+| 9 | RBAC v2 (PR #333) + SIEM audit streaming | Devin, Agno | M | Identity matrix; exporter in Tenants/Tools (E1.2, E2.2) |
+| 10 | Tenant-defined custom agents + admin-governed skills catalogue | Devin marketplace, Copilot custom agents | M | `AgentRoles` rows + per-agent `IToolPolicy` (E1.7, E2.5) |
+
+Just outside: HA / multi-replica (E2.3), a cross-platform runner (the VS Code extension ships win-x64 only), the
+budget gate failing open on store errors (GAP-09), runner hardening (GAP-07), SOC 2 mapping + pen test (E2.6), and the
+VS Code `runOnMyMachine` option appending `--dangerously-skip-permissions` / `--full-auto`, which contradicts the
+scoped-autonomy story — remove it or gate it behind an explicit, warned opt-in.
+
+**Deliberately not copied:** an IDE / editor fork; vendor-run SaaS VMs with opaque per-unit pricing as the main model;
+a breadth-first connector marketplace (MCP covers the long tail); a security scanner; a horizontal no-code agent
+builder; desktop computer-use agents; ungated autonomous merge as a selling point.
+
+**Bets to leapfrog.** (1) The self-hosted governance layer over *every* coding agent (Claude Code, Codex, Copilot CLI,
+OpenHands) on GitHub, ADO and Jira; (2) a signed "proof of done" check on every PR — QA score, acceptance results,
+design screenshots, evidence trail, exact cost — plus a published cost-per-merged-ticket benchmark; (3) the open,
+sovereign Microsoft-shop option (.NET, Entra, ADO, Ollama/vLLM, MSP multi-tenancy); (4) pooled team subscriptions —
+containerised runners on the org's Claude/Codex seats with plan-limit-aware scheduling; (5) org memory as a measured
+asset (recurrence of a finding class drops, proven by the A/B arm).
+
+**Priority (owner, 2026-12-06):** build Thư viện cờ (VNChess) first and improve AgentOS.NET step by step from what that
+dogfooding shows — gaps above are picked up when the VNChess work needs them, not as a separate roadmap push.
+
+## Update — the second half of the SDLC: release, operate, close the loop (2026-12-06)
+
+AgentOS.NET goes ticket → verified, merged PR and stops at merge. Compared against coding agents (Devin, Copilot +
+Agentic Workflows, Cursor Bugbot/Automations, Claude Code, Codex, Jules, Factory, OpenHands) and SRE/ops agents (Azure
+SRE Agent, AWS Ops Agent, Datadog Bits, Sentry Seer, PagerDuty, New Relic Autopilot, Resolve.ai, Cleric, incident.io,
+Harness, GitLab Duo, Rovo Dev, Vercel Agent) from 2026 vendor sources (vendor claims, not benchmarks).
+
+**Nobody closes the whole loop.** Coding agents end at an open PR (an alert comes in via webhook/MCP, a fix PR comes
+out). SRE agents read production and triage well but hand the fix to a separate coding agent. The pieces that are
+unclaimed or weakest: **release preparation** (only Rovo Dev's Agentic Pipelines writes release notes), **verification
+on the deployed environment** at ticket granularity (Harness AI Verification during rollout, AWS sandbox tests
+pre-deploy), and **confirming the fix in production** then closing or reopening the ticket (no one ships it as an
+agent step; New Relic only claims it). Every SRE agent is SaaS-only (Azure SRE Agent in 3 regions, AWS in Agent Spaces),
+and the evidence chain from signal → ticket → PR → deploy → confirmation spans 2–3 vendors.
+
+**Open ground for AgentOS.NET:** self-hosted / on-prem; one per-tenant evidence chain through the whole loop; .NET +
+App Insights/OTel + Azure DevOps Environments; and fix-verified rate / change-failure rate / MTTR as metrics.
+
+**Build in this order (each reuses what exists):**
+1. **Release agent after merge** — merged tickets/PRs since the last tag → semver, changelog, release notes, tag /
+   GitHub Release (or ADO tag + release note), behind approval, recorded as evidence.
+2. **Deploy verification with the Testing agent** — trigger the project's own pipeline (GitHub `workflow_dispatch` /
+   Environments, ADO pipelines / Environments), wait for the deployment, run smoke/E2E (Playwright) against the deployed
+   URL, gate promotion through our approvals + the platform's environment approvals; rollback = redeploy the previous
+   release (we trigger CD, we don't become a CD engine).
+3. **Operate module — read-only signal connectors as `ITool`s behind `IToolGateway`**: App Insights / Log Analytics
+   (KQL), Sentry, an OTel backend (Grafana Tempo/Loki/Prometheus); Datadog / New Relic through their MCP servers.
+   Per-tenant credentials, every query logged as evidence, signals tied to the release/deploy markers from step 2.
+4. **Production issue → ticket with evidence → the existing Coding flow** — dedupe on the error fingerprint; attach
+   stack trace, release, suspect commits, affected users; approvals → Coding/Reviewer/Testing → PR.
+5. **Confirm in production + learn** — after the fix release deploys, watch the fingerprint for a window / N releases;
+   close the ticket with evidence or reopen on regression; record the outcome in project memory and DORA-style metrics.
+
+**Integrate, don't build:** observability storage/alerting/dashboards; paging, on-call and status pages (take their
+webhooks); the CD engine, canaries and feature flags (trigger and observe only); autonomous infrastructure mitigation
+(consume Azure SRE Agent / AWS Ops Agent output — they already file ADO work items / GitHub issues we can ingest);
+error grouping and RCA-grade correlation (use Sentry's / Datadog's).
+
+**Natural first dogfood:** Thư viện cờ's VPS deployment (#129 merged) — release + deploy verification + its real
+production errors drive steps 1–5 on a live app.

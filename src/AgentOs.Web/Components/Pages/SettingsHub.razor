@@ -88,7 +88,7 @@
         new("audit",       "Governance",    "Activity log",   "clock-counter",    Gate.Of(Permission.ViewAudit)),
         new("evidence",    "Governance",    "Tool calls",     "scroll",           Gate.Of(Permission.ViewAudit), Hidden: true),   // a view of Activity log
         new("users",       "People & data", "Users",          "user",             Gate.Of(Permission.ManageMembers)),
-        new("tokens",      "People & data", "API tokens",     "tag",              Gate.Of(Permission.ManageApiTokens)),
+        new("tokens",      "People & data", "API tokens",     "tag",              Gate.Everyone),   // personal tokens for all; service accounts need ManageApiTokens
         new("data",        "People & data", "Data",           "floppy-disk",      Gate.Of(Permission.ExportData)),
         new("general",     "Personal",      "General",        "gear",             Gate.Everyone, Host: true),
         new("appearance",  "Personal",      "Appearance",     "palette",          Gate.Everyone, Host: true),

@@ -549,6 +549,12 @@ else
                 await using var scope = Scopes.CreateAsyncScope();
                 await scope.ServiceProvider.GetRequiredService<IAuditLog>().WriteAsync(new AuditEntry(Guid.NewGuid(), _tenantId, _myUserId,
                     AuditActions.MemberRoleChanged, $"user={m.Id},roles={string.Join('+', roles)}", null, null, DateTimeOffset.UtcNow));
+                // RBAC v2 × E1.3: personal API tokens carry the role from their creation — a role change revokes them.
+                if (scope.ServiceProvider.GetService<AgentOs.Modules.Tenants.ApiTokens.IApiTokenService>() is { } apiTokens)
+                {
+                    await apiTokens.RevokeForOwnerAsync(_tenantId, m.Id, _myUserId ?? "admin",
+                        AgentOs.Modules.Tenants.ApiTokens.ApiTokenRevokeReasons.OwnerRolesChanged);
+                }
                 Toasts.Show("Users", $"{m.Username} is now {UserRoles.Label(role)}.", ToastKind.Ok);
                 await LoadMembersAsync();
             },
@@ -588,7 +594,8 @@ else
                 var services = scope.ServiceProvider;
                 var result = await MemberRemoval.RemoveAsync(_tenantId, m.Id, new MemberRemovalActor(_myUserId),
                     Kc, services.GetRequiredService<IAuditLog>(), services.GetService<AgentOs.Domain.Sessions.IRunnerDirectory>(),
-                    RunnerDisconnector, Loggers.CreateLogger(typeof(MemberRemoval).FullName!));
+                    RunnerDisconnector, services.GetService<AgentOs.Modules.Tenants.ApiTokens.IApiTokenService>(),
+                    Loggers.CreateLogger(typeof(MemberRemoval).FullName!));
                 ShowRemoval(m, result);
                 await LoadMembersAsync();
             },

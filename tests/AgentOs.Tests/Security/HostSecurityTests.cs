@@ -113,7 +113,8 @@ public sealed class HostSecurityTests
     ];
 
     // Api: /tenants/me reports the caller's own tenant, roles and permissions — meaningful for every role.
-    private static readonly string[] ApiAuthenticatedOnly = ["GET /tenants/me"];
+    // E1.3: the route exists twice — /v1 and the deprecated unversioned twin.
+    private static readonly string[] ApiAuthenticatedOnly = ["GET /tenants/me", "GET /v1/tenants/me"];
 
     /// <summary>Endpoints that state NO authorization of their own — neither an explicit <c>AllowAnonymous</c> nor a named
     /// policy / role (RBAC v2's <c>perm:*</c> policies, Admin, PlatformAdmin, …). They are protected only by #331's fallback
@@ -420,6 +421,10 @@ public sealed class HostSecurityTests
             "/scalar/{documentName?}", // the docs page + its embedded assets
             "/tenants/invitations/preview",
             "/tenants/register",
+            // E1.3: the same two public handlers under the versioned contract (the unversioned paths are their
+            // deprecated twins) — nothing else becomes public through /v1.
+            "/v1/tenants/invitations/preview",
+            "/v1/tenants/register",
             "/version",
         ]);
     }

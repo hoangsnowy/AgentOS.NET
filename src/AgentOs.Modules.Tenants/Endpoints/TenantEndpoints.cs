@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using AgentOs.Modules.Tenants.ApiTokens;
 using AgentOs.Modules.Tenants.Email;
 using AgentOs.Modules.Tenants.Invitations;
 using AgentOs.Modules.Tenants.Keycloak;
@@ -17,6 +18,7 @@ using AgentOs.SharedKernel.Identity;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace AgentOs.Modules.Tenants.Endpoints;
@@ -30,16 +32,18 @@ internal static class TenantEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/tenants/me", (ITenantContext tenant) => Results.Ok(new TenantMeResponse(
+        app.MapGet("/tenants/me", (ITenantContext tenant, HttpContext http) => Results.Ok(new TenantMeResponse(
             tenant.TenantId,
             tenant.UserId,
             tenant.UserName,
             tenant.Roles,
             tenant.IsAuthenticated,
             tenant.IsAdmin,
-            PermissionNames(tenant.IsAuthenticated ? PermissionMatrix.For(tenant.Roles) : Permission.None))))
+            PermissionNames(tenant.IsAuthenticated ? PermissionMatrix.For(tenant.Roles) : Permission.None),
+            http.User.IsApiToken() ? ApiTokenAuthentication.AuthMethod : "jwt",
+            ApiTokenScopes.Parse(http.User.FindFirst(ApiTokenScopes.ClaimType)?.Value))))
         .WithName("TenantMe")
-        .WithSummary("Resolved tenant + user + roles for the current request")
+        .WithSummary("Resolved tenant + user + roles + permissions (and, for an API token, its scopes) for the current request")
         .WithTags("Tenants")
         .RequireAuthorization();
 
@@ -349,6 +353,13 @@ internal static class TenantEndpoints
                 IpAddress: http.Connection.RemoteIpAddress?.ToString(),
                 UserAgent: http.Request.Headers.UserAgent.ToString(),
                 TimestampUtc: DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            // RBAC v2 × E1.3: a personal API token carries the role its owner held when it was created — revoke them so a
+            // demoted member's token can't keep the old role (the member creates new ones under the new role).
+            if (http.RequestServices.GetService<IApiTokenService>() is { } apiTokens)
+            {
+                await apiTokens.RevokeForOwnerAsync(tenantId, userId, ctx.UserId ?? "admin", ApiTokenRevokeReasons.OwnerRolesChanged, ct)
+                    .ConfigureAwait(false);
+            }
             return Results.Ok(new { userId, roles });
         })
         .WithName("TenantsUpdateMemberRoles")
@@ -591,7 +602,8 @@ internal static class TenantEndpoints
         CancellationToken ct,
         [Microsoft.AspNetCore.Mvc.FromServices] AgentOs.Domain.Sessions.IRunnerDirectory? runners = null,
         [Microsoft.AspNetCore.Mvc.FromServices] AgentOs.Domain.Sessions.IRunnerDisconnector? disconnector = null,
-        [Microsoft.AspNetCore.Mvc.FromServices] Microsoft.Extensions.Logging.ILoggerFactory? loggers = null)
+        [Microsoft.AspNetCore.Mvc.FromServices] Microsoft.Extensions.Logging.ILoggerFactory? loggers = null,
+        [Microsoft.AspNetCore.Mvc.FromServices] IApiTokenService? apiTokens = null)
     {
         ArgumentNullException.ThrowIfNull(kc);
         ArgumentNullException.ThrowIfNull(ctx);
@@ -618,9 +630,11 @@ internal static class TenantEndpoints
 
         var result = await MemberRemoval.RemoveAsync(tenantId, userId,
             new MemberRemovalActor(ctx.UserId, http.Connection.RemoteIpAddress?.ToString(), http.Request.Headers.UserAgent.ToString()),
-            kc, audit, runners, disconnector, loggers?.CreateLogger(typeof(MemberRemoval).FullName!), ct).ConfigureAwait(false);
+            kc, audit, runners, disconnector, apiTokens, loggers?.CreateLogger(typeof(MemberRemoval).FullName!), ct).ConfigureAwait(false);
         return result.Outcome switch
         {
+            MemberRemovalOutcome.TokensNotRevoked => Results.Problem(
+                title: "Couldn't revoke the member's API tokens", detail: result.Error, statusCode: StatusCodes.Status503ServiceUnavailable),
             MemberRemovalOutcome.ComputersNotRevoked => Results.Problem(
                 title: "Couldn't disconnect the member's computers", detail: result.Error, statusCode: StatusCodes.Status503ServiceUnavailable),
             MemberRemovalOutcome.AccountNotDeleted => Results.Problem(
@@ -649,7 +663,9 @@ internal static class TenantEndpoints
 /// <summary>Body of PUT /tenants/{tenantId}/boards/{boardId}/members/{userId}.</summary>
 public sealed record SetBoardRoleRequest(string Role);
 
-/// <summary>Response shape for GET /tenants/me.</summary>
+/// <summary>Response shape for GET /tenants/me. <c>Permissions</c> are the RBAC v2 permissions the caller's roles grant
+/// (tenant scope); <c>AuthMethod</c> is <c>jwt</c> or <c>api_token</c>; <c>Scopes</c> is empty for a Keycloak (JWT)
+/// caller.</summary>
 public sealed record TenantMeResponse(
     string TenantId,
     string? UserId,
@@ -657,7 +673,9 @@ public sealed record TenantMeResponse(
     IReadOnlyList<string> Roles,
     bool IsAuthenticated,
     bool IsAdmin,
-    IReadOnlyList<string> Permissions);
+    IReadOnlyList<string> Permissions,
+    string AuthMethod,
+    IReadOnlyList<string> Scopes);
 
 /// <summary>Body for POST /tenants.</summary>
 public sealed record CreateTenantRequest(string Id, string? Name, string AdminUsername, string? AdminEmail);

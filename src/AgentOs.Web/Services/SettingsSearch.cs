@@ -48,7 +48,7 @@ public static class SettingsSearch
         new("evidence", "Tool calls", Gov + " › Activity log", "scroll", "evidence tool calls invocations trail governance", Gate.Of(Permission.ViewAudit)),
         new("audit", "Activity log", Gov, "clock-counter", "audit log activity who changed history sign-in login members csv", Gate.Of(Permission.ViewAudit)),
         new("users", "Users", People, "user", "users members invite invitation roles people team", Gate.Of(Permission.ManageMembers)),
-        new("tokens", "API tokens", People, "tag", "api token service account ci pipeline script machine bearer mcp client", Gate.Of(Permission.ManageApiTokens)),
+        new("tokens", "API tokens", People, "tag", "api token personal access token pat service account ci pipeline script machine bearer mcp client vs code extension", Gate.Everyone),
         new("data", "Data", People, "floppy-disk", "export purge delete tenant workspace data download gdpr", Gate.Of(Permission.ExportData)),
         new("general", "General", Personal, "gear", "general preferences", Gate.Everyone),
         new("appearance", "Appearance", Personal, "palette", "appearance theme dark light mode wallpaper accent glass motion animation", Gate.Everyone),

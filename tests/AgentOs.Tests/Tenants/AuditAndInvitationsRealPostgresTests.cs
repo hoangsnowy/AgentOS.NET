@@ -7,6 +7,8 @@
 //   • invitations: the row is invisible to another tenant's session; of N concurrent accepts exactly one claims it; a
 //     released claim can be taken again; a used invitation can't be revoked; the whole service flow on the EF store
 //     refuses a second use and the wrong address.
+//   • API tokens: validated with no tenant in the flow (auth runs before a principal exists), the use is recorded under
+//     the token's own tenant, never under the flow's.
 //   Gate: RUN_AGENTOS_E2E_REAL=true and AGENTOS_PG_CONN (a server the test may CREATE / DROP DATABASE on). Zero residue.
 
 using System;
@@ -16,6 +18,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Modules.Tenants;
+using AgentOs.Modules.Tenants.ApiTokens;
 using AgentOs.Modules.Tenants.Invitations;
 using AgentOs.Modules.Tenants.Keycloak;
 using AgentOs.Modules.Tenants.Persistence;
@@ -95,6 +98,47 @@ public sealed class AuditAndInvitationsRealPostgresTests
                 r => r.Problem.ShouldBe(AuditChainProblem.Inserted),
                 r => r.BrokenAt.ShouldBe(2));
         });
+    }
+
+    [Fact]
+    public async Task ApiToken_OnRealPostgres_ValidatesWithNoTenant_AndBindsItsUseToTheTokensTenant()
+    {
+        var server = RowLevelSecurityStageTwoRealPostgresTests.ServerConnection ?? string.Empty;
+        if (server.Length == 0) { Assert.Skip("RUN_AGENTOS_E2E_REAL + AGENTOS_PG_CONN required."); }
+
+        await WithTenantsDatabaseAsync(server, async (cs, options) =>
+        {
+            string token;
+            await using (var db = new TenantsDbContext(options))
+            using (RowLevelSecurity.TenantScope(A))
+            {
+                (_, token) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "ci", ApiTokenKind.Service,
+                    [ApiTokenScopes.Read, ApiTokenScopes.Run], 30, new ApiTokenActor("admin", "admin-1", IsAdmin: true)));
+            }
+
+            // Authentication runs before the request has a principal: no tenant in the flow. The prefix lookup is
+            // exempt from RLS; the use is recorded under the token's own tenant.
+            await using (var db = new TenantsDbContext(options))
+            {
+                var identity = await Tokens(db).ValidateAsync(token, new ApiTokenUse("203.0.113.9", "tests"));
+                identity.ShouldNotBeNull().TenantId.ShouldBe(A);
+                RowLevelSecurity.CurrentTenant().ShouldBeNull();   // the binding ends with the validation
+            }
+            (await SequencesAsync(cs, A)).Count.ShouldBe(2);   // api_token.created + api_token.used
+            (await SequencesAsync(cs, B)).ShouldBeEmpty();
+
+            // A flow already bound to another tenant still resolves the token to its own tenant, and writes nothing to B.
+            await using (var db = new TenantsDbContext(options))
+            using (AmbientIdentity.Push(B, null))
+            {
+                (await Tokens(db).ValidateAsync(token)).ShouldNotBeNull().TenantId.ShouldBe(A);
+            }
+            (await SequencesAsync(cs, B)).ShouldBeEmpty();
+            (await VerifyAsync(options, A)).Intact.ShouldBeTrue();
+        });
+
+        static ApiTokenService Tokens(TenantsDbContext db)
+            => new(db, new EfAuditLog(db, NullLogger<EfAuditLog>.Instance), TimeProvider.System, throttle: new ApiTokenAuditThrottle());
     }
 
     [Fact]
