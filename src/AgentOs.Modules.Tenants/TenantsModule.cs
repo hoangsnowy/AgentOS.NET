@@ -109,7 +109,9 @@ public sealed class TenantsModule : IModule, IEndpointModule, IInitializableModu
             services.AddScoped<IAuditChainVerifier>(sp => sp.GetRequiredService<EfAuditLog>());
             services.AddScoped<Invitations.IInvitationStore, Invitations.EfInvitationStore>();
             services.AddScoped<ApiTokens.IApiTokenService>(sp => new ApiTokens.ApiTokenService(
-                sp.GetRequiredService<TenantsDbContext>(), sp.GetRequiredService<IAuditLog>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+                sp.GetRequiredService<TenantsDbContext>(), sp.GetRequiredService<IAuditLog>(), sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                sp.GetService<AgentOs.Domain.Configuration.ISettings>(),
+                sp.GetService<Microsoft.Extensions.Logging.ILogger<ApiTokens.ApiTokenService>>()));
         }
         else
         {
