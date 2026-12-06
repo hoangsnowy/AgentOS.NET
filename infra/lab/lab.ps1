@@ -75,7 +75,7 @@ function Stop-Runner {
 # A "Try the app" preview outlives a runner restart on purpose (update / pair keep it running). When the runner goes away
 # for good (unpair, down) its apps are stopped too, so nothing keeps running unseen on this machine.
 function Stop-Previews {
-    $exe = Join-Path $LabDir 'src/AgentOs.RemoteAgent/bin/Release/net10.0/AgentOs.RemoteAgent.exe'
+    $exe = Join-Path $LabDir 'src/AgentOs.RemoteAgent/bin/Release/net11.0/AgentOs.RemoteAgent.exe'
     if (Test-Path $exe) { & $exe stop-previews }
 }
 
@@ -200,11 +200,11 @@ switch ($Command) {
         Stop-Runner
         Write-Host '== Building the runner + Playwright from the lab worktree'
         dotnet build (Join-Path $LabDir 'src/AgentOs.RemoteAgent') -c Release | Out-Null
-        $pwDir = Join-Path $LabDir 'tests/AgentOs.E2E.Tests/bin/Release/net10.0/.playwright'
+        $pwDir = Join-Path $LabDir 'tests/AgentOs.E2E.Tests/bin/Release/net11.0/.playwright'
         if (-not (Test-Path $pwDir)) { dotnet build (Join-Path $LabDir 'tests/AgentOs.E2E.Tests') -c Release | Out-Null }
         $env:PW_PACKAGE = Join-Path $pwDir 'package'
         $env:LAB_URL = $WebUrl
-        $env:RUNNER_EXE = Join-Path $LabDir 'src/AgentOs.RemoteAgent/bin/Release/net10.0/AgentOs.RemoteAgent.exe'
+        $env:RUNNER_EXE = Join-Path $LabDir 'src/AgentOs.RemoteAgent/bin/Release/net11.0/AgentOs.RemoteAgent.exe'
         $env:STATE_DIR = $StateDir
         # pair-runner.js starts the runner through start-detached.ps1 (so it outlives this shell) with this pwsh.
         $env:LAB_PWSH = (Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
@@ -219,7 +219,7 @@ switch ($Command) {
         Stop-Runner
         Stop-Previews
         if (Test-Web) {
-            $pwDir = Join-Path $LabDir 'tests/AgentOs.E2E.Tests/bin/Release/net10.0/.playwright'
+            $pwDir = Join-Path $LabDir 'tests/AgentOs.E2E.Tests/bin/Release/net11.0/.playwright'
             $env:PW_PACKAGE = Join-Path $pwDir 'package'; $env:LAB_URL = $WebUrl; $env:UNPAIR = '1'
             & (Join-Path $pwDir 'node/win32_x64/node.exe') (Join-Path $PSScriptRoot 'pair-runner.js')
             Remove-Item Env:UNPAIR
@@ -240,6 +240,10 @@ switch ($Command) {
         $env:AGENTOS_REAL_URL = $WebUrl
         $env:MAILHOG_URL = 'http://localhost:9025'
         $env:AGENTOS_KC_URL = 'https://localhost:9080'   # Keycloak admin API, for tests that clean up users they create
+        # The lab's Api (the API-token test otherwise defaults to the dev Api on :5080 and is refused), and a live-run
+        # budget for the Workflow test: a real 5-agent pipeline on the paired runner takes minutes, not the 90 s default.
+        $env:AGENTOS_API_URL = 'https://localhost:6080'
+        if (-not $env:AGENTOS_E2E_RUN_TIMEOUT_SECONDS) { $env:AGENTOS_E2E_RUN_TIMEOUT_SECONDS = '1200' }
         if ($pgPort) { $env:AGENTOS_PG_CONN = "Host=localhost;Port=$pgPort;Database=agentos;Username=postgres;Password=postgres" }
         Write-Host '== Lab integration tests (real GitHub / Azure DevOps)'
         # Tests run from the lab worktree: same code as the running lab, own build output (no dev-checkout locks).

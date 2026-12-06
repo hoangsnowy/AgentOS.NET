@@ -13,7 +13,7 @@ dotnet test  --solution AgentOs.slnx -c Release     # xUnit v3 on Microsoft.Test
 dotnet run   --project src/AgentOs.Web              # the desktop at http://localhost:5180, no keys needed
 ```
 
-You need the **.NET 10 SDK** (pinned in `global.json`); tests need no API keys or services. See
+You need the **.NET 11 SDK** (pinned in `global.json`); tests need no API keys or services. See
 [docs/SETUP.md](docs/SETUP.md) for the full stack, E2E tests and troubleshooting.
 
 ## Workflow

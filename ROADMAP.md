@@ -28,7 +28,7 @@
 
 **AgentOS.NET is a desktop-native, multi-tenant operating shell for AI software-engineering agents.**
 Most agent frameworks are Python libraries you wire together in code. AgentOS.NET is a running
-*product*: a Blazor desktop environment on a .NET 10 backend that coordinates a team of
+*product*: a Blazor desktop environment on a .NET 11 backend that coordinates a team of
 role-specialized agents — Orchestrator, Requirement, Coding, Testing, QA — across the software
 development lifecycle, with a provider-agnostic LLM gateway, enterprise identity, per-tenant
 governance, and evidence/audit built in.

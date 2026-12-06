@@ -1249,9 +1249,8 @@
         if (_bottomOpen && !_splitterAttached)
         {
             _splitterAttached = true;
-            await CircuitSafe.RunAsync(
-                async () => await JS.InvokeVoidAsync("agentosPanelResize.attach", _splitter, _bottomPanel, "workflow-run", 220, 96),
-                _ => { });   // resizing is a convenience — a missing script must not break the studio
+            // Resizing is a convenience — a missing script must not break the studio.
+            await JS.TryInvokeVoidAsync("agentosPanelResize.attach", _splitter, _bottomPanel, "workflow-run", 220, 96);
         }
         else if (!_bottomOpen)
         {
@@ -1260,9 +1259,8 @@
 
         if (!firstRender) { return; }
         _selfRef = DotNetObjectReference.Create(this);
-        await CircuitSafe.RunAsync(
-            async () => await JS.InvokeVoidAsync("agentosWorkflowKeys.register", _selfRef),
-            _ => { });   // a missing script must never crash the circuit — the "+ Add" button still works
+        // A missing script must never crash the circuit — the "+ Add" button still works.
+        await JS.TryInvokeVoidAsync("agentosWorkflowKeys.register", _selfRef);
     }
 
     public void Dispose()
@@ -1272,7 +1270,7 @@
         // Best-effort: drop the global key listener and the .NET ref so a closed window stops receiving ⌘K.
         if (_selfRef is not null)
         {
-            _ = JS.InvokeVoidAsync("agentosWorkflowKeys.unregister");
+            _ = JS.TryInvokeVoidAsync("agentosWorkflowKeys.unregister");
             _selfRef.Dispose();
             _selfRef = null;
         }

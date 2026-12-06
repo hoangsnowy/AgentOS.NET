@@ -17,7 +17,7 @@ the code wins — fix this doc.
 | Post-deploy realm patch | `infra/hooks/postdeploy.sh` / `.ps1` (wired in `azure.yaml` → `hooks.postdeploy`) |
 | azd parameters (dev defaults) | `infra/AgentOs.AppHost/appsettings.json` → `"Parameters"` |
 
-Prereqs: `azd`, `az`, .NET 10 SDK, an Azure subscription, `AZURE_ENV_NAME` + `AZURE_LOCATION` chosen.
+Prereqs: `azd`, `az`, .NET 11 SDK, an Azure subscription, `AZURE_ENV_NAME` + `AZURE_LOCATION` chosen.
 
 ---
 

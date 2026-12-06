@@ -54,6 +54,7 @@ namespace AgentOs.Tests.Identity;
 public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
 {
     private const string Tenant = "acme";
+    private static readonly Guid InvitationId = Guid.Parse("0f0e0d0c-0b0a-4909-8807-060504030201");
     private static readonly Guid OpenBoard = Guid.Parse("00000000-0000-0000-0000-0000000000a1");
     private static readonly Guid RestrictedBoard = Guid.Parse("00000000-0000-0000-0000-0000000000b2");
 
@@ -84,6 +85,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         builder.Services.AddSingleton(Substitute.For<IAuditLog>());
         builder.Services.AddSingleton(Substitute.For<IEmailSender>());
         builder.Services.AddSingleton(Substitute.For<ITenantSignupService>());
+        builder.Services.AddSingleton(Substitute.For<IAuditChainVerifier>());
         builder.Services.AddSingleton<IWorkspaceMembershipStore>(_memberships);
         builder.Services.AddSingleton(new AgentOs.SharedKernel.Hosting.PublicOrigin("https://agentos.example.com", allowRequestFallback: false));
         // Workspaces
@@ -158,6 +160,10 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         ("PATCH", $"/tenants/{Tenant}/members/u2", Permission.ManageMembers),
         ("POST", $"/tenants/{Tenant}/invitations", Permission.ManageMembers),
         ("GET", $"/tenants/{Tenant}/audit", Permission.ViewAudit),
+        // GAP-11 / 11b (#326): invitation list + revoke, and the audit chain check, under the matrix too.
+        ("GET", $"/tenants/{Tenant}/invitations", Permission.ManageMembers),
+        ("POST", $"/tenants/{Tenant}/invitations/{InvitationId}/revoke", Permission.ManageMembers),
+        ("GET", $"/tenants/{Tenant}/audit/verify", Permission.ViewAudit),
         ("GET", $"/tenants/{Tenant}/boards/{OpenBoard}/members", Permission.ManageMembers),
         ("PUT", $"/tenants/{Tenant}/boards/{OpenBoard}/members/u2", Permission.ManageMembers),
         ("GET", "/workspaces", Permission.ViewWork),
@@ -184,6 +190,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         ("PATCH", _) => new { roles = ViewerOnly },
         ("PUT", _) => new { role = "viewer" },
         ("POST", var p) when p.EndsWith("/invitations", StringComparison.Ordinal) => new { role = "viewer" },
+        ("POST", var p) when p.EndsWith("/revoke", StringComparison.Ordinal) => null,
         ("POST", "/sessions") => new { workspaceId = OpenBoard, title = "t" },
         ("POST", "/runners") => new { label = "laptop" },
         ("POST", "/settings") => new { key = "Llm:ForceProvider", value = "Claude" },

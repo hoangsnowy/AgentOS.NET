@@ -35,7 +35,7 @@ to the next request.
 |---|---|---|
 | `ConnectionStrings:DefaultConnection` | — | Postgres. Absent → modules fall back to no-op repositories (stateless boot) unless `RequireDatabase` is true. Aspire injects it on the full stack. |
 | `Persistence:RequireDatabase` | `true` (code); Web base `false` for the standalone run, `true` in Web Production | Fail-loud guard: refuse to boot stateless when a DB is expected. |
-| `Persistence:RowLevelSecurity` | `true` | Postgres RLS on the tenant tables ([ADR-0012](adr/0012-postgres-row-level-security.md)); the DB user needs `CREATEROLE`. `false` = escape hatch (application filters only). |
+| `Persistence:RowLevelSecurity` | `true` | Postgres RLS on the tenant tables ([ADR-0012](adr/0012-postgres-row-level-security.md)); a connection with no tenant sees nothing. The DB user needs `CREATEROLE`. A failed bootstrap **stops the host outside Development** (Development logs an error and runs on application filters). `false` = escape hatch (application filters only; logged as a warning every boot, `/health` reports `row-level-security` Degraded). |
 | `Auth:Keycloak:Authority` | empty | **Required outside Development.** Dev fallback `http://localhost:8080/realms/agentic` applies in Development only. |
 | `Auth:Keycloak:Audience` | `agentic-api` | JWT audience (Api). |
 | `Auth:Keycloak:ClientId` / `ClientSecret` | `agentic-web` / empty | Web OIDC client. Secret required outside Development; the dev default secret is rejected by `DevSecretGuard`. |
@@ -182,6 +182,11 @@ aliases); `Temperature` is hidden for models that reject sampling params; `MaxTo
   Knowledge) before they work.
 
 `Pipeline:MaxIterations` (QA-loop cap when a story sets no `NMax`) — default 3, range 1–10.
+`Agents:AnswerTimeoutMinutes` (*Answer time limit* in Agent profiles) — how long one specialist answer (a spec, a
+Workflow code step, a review, an Autopilot decision, a ticket split, a retrospective) may take on a member's computer
+before it is stopped — default 15, range 1–60, read per call. It was a hard-coded 5 minutes until a thinking model's
+Workflow Coding answers ran past it and were killed (lab, 2026-11-04). Board runs (Coding, Review, Testing) keep their
+own `Autopilot:*RunMinutes` limits.
 An unpriced model is charged at the fail-closed $15/$75 per 1M rate until added to `CostCalculator`.
 
 ### Settings → Autopilot
@@ -270,7 +275,9 @@ resumes the same session (`claude -p --resume <session id>`) unless the context 
 a fresh short prompt with the scrubbed tail (1,500 characters, credentials masked) of what the run said, asking it
 to inspect the checkout (`git branch --show-current`, `git status -sb`, `git log`). If the Coding run's commits never
 reached origin, the follow-up pushes that one branch (`git push -u origin <branch>`, never forced, never another
-branch, nothing new committed) — the kept folder is deleted afterwards, and VNChess #124 lost two finished fix runs
+branch; work the stopped run never committed goes in first as one `wip:` commit, gitignored secrets excluded,
+so the next round continues from it — VNChess #144 lost a finished fix at the time limit) — the kept folder is
+deleted afterwards, and VNChess #124 lost two finished fix runs
 because the follow-up was told not to push. If the follow-up gives no summary either (it timed out, or still no JSON)
 but the run was a revision whose pull-request branch head moved since it started, the pushed work carries on to the
 checks, review and acceptance with the summary *"The run pushed its work but sent no summary"* and the pull request's
@@ -421,7 +428,7 @@ as one fixed dev user, so production-sized per-user buckets would throttle a UI 
 | `Workspaces:AllowedHosts` | empty | Self-hosted GitHub Enterprise / Azure DevOps Server hosts, comma-separated (atop `SsrfGuard`; public provider hosts always allowed). |
 | `Integration:BuildVerifier:Enabled` | `false` in Production | Lets agents compile generated code. |
 | `Integration:BuildVerifier:Sandbox` | `InProcess` (Dev) | `Container` = ephemeral no-network `docker run`. Locked to `Container` in Production. |
-| `Integration:BuildVerifier:ContainerImage` | `mcr.microsoft.com/dotnet/sdk:10.0` | Allow-listed image reference — never a docker flag. |
+| `Integration:BuildVerifier:ContainerImage` | `mcr.microsoft.com/dotnet/sdk:11.0` | Allow-listed image reference — never a docker flag. |
 | `Integration:BuildVerifier:CpuLimit` / `MemoryLimit` / `PidsLimit` | `2.0` / `1g` / `256` | Container quotas. |
 | `Integration:BuildVerifier:TimeoutSeconds` | `90` | Process tree killed on overrun. |
 

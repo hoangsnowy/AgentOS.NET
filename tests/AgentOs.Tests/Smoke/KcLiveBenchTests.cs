@@ -219,7 +219,7 @@ public sealed class KcLiveBenchTests
             }
             File.WriteAllText(Path.Join(dir, "Probe.csproj"),
                 "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>"
-                + "<TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable>"
+                + "<TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable>"
                 + "<TreatWarningsAsErrors>false</TreatWarningsAsErrors></PropertyGroup>"
                 + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\"/></ItemGroup></Project>");
 

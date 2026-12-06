@@ -1,5 +1,8 @@
+<!-- Aspire 17: plain Microsoft.NET.Sdk + explicit Aspire.Hosting.AppHost / Aspire.Hosting.Dotnet (the
+     Aspire.AppHost.Sdk is obsolete — ASPIRE012). Api + Web are added by path with AddDotnetProject, so the
+     project references below only keep the build order (no Projects.* metadata, no assembly reference).
+     DCP + the dashboard come from the Aspire CLI bundle (required for C# AppHosts since 17 — ASPIRE013). -->
 <Project Sdk="Microsoft.NET.Sdk">
-  <Sdk Name="Aspire.AppHost.Sdk" Version="13.2.4" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -13,6 +16,7 @@
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting" />
     <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
     <PackageReference Include="Aspire.Hosting.Azure.PostgreSQL" />
     <PackageReference Include="Aspire.Hosting.Keycloak" />
@@ -26,8 +30,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\AgentOs.Api\AgentOs.Api.csproj" IsAspireProjectResource="true" />
-    <ProjectReference Include="..\..\src\AgentOs.Web\AgentOs.Web.csproj" IsAspireProjectResource="true" />
+    <ProjectReference Include="..\..\src\AgentOs.Api\AgentOs.Api.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\AgentOs.Web\AgentOs.Web.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

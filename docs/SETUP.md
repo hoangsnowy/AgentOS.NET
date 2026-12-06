@@ -5,9 +5,12 @@ time vs the desktop) see [CONFIG.md](CONFIG.md); for Azure see [DEPLOYMENT.md](D
 
 ## 1. Prerequisites
 
-- **.NET 10 SDK** — <https://dotnet.microsoft.com/download/dotnet/10.0>. `global.json` pins the
+- **.NET 11 SDK** — <https://dotnet.microsoft.com/download/dotnet/11.0>. `global.json` pins the
   version; check with `dotnet --list-sdks`.
 - **Docker** (Docker Desktop / Podman) — only for the full stack (§4).
+- **Aspire CLI** — only for the full stack (§4): <https://get.aspire.dev>. Since Aspire 17 the AppHost takes DCP
+  and the dashboard from the CLI bundle (`~/.aspire/bundle`), not from NuGet; `dotnet run --project
+  infra/AgentOs.AppHost` hands over to it.
 - Optional: an Anthropic and/or Azure OpenAI API key. Not needed to try AgentOS.NET — see §3.
 
 ## 2. Build and test

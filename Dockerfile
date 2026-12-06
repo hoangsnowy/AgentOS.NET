@@ -1,9 +1,9 @@
-# Multi-stage Dockerfile for AgentOs.Api (.NET 10, modular monolith).
+# Multi-stage Dockerfile for AgentOs.Api (.NET 11, modular monolith).
 # Build: docker build -t agentos-api:latest .
 # Run:   docker run -p 8080:8080 -e Llm__Claude__ApiKey=sk-ant-... agentos-api:latest
 
 # ---- Stage 1: build ----
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # Copy csproj graph + restore (cache layer). Every project the Api references (directly or transitively)
@@ -38,10 +38,10 @@ RUN dotnet publish src/AgentOs.Api/AgentOs.Api.csproj \
     /p:UseAppHost=false
 
 # ---- Stage 2: runtime ----
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 
-# The aspnet:10.0 base image already includes a non-root user 'app' (uid 1654).
+# The aspnet:11.0 base image already includes a non-root user 'app' (uid 1654).
 COPY --from=build --chown=app:app /app/publish .
 USER app
 

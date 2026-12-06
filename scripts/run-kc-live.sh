@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/run-kc-live.sh — drive tests/AgentOs.Tests/Smoke/KcLiveBenchTests.cs
 # against a real LLM (hybrid by default). Cost-bounded; transcripts land in
-# tests/AgentOs.Tests/bin/Release/net10.0/TestResults/kc_live/.
+# tests/AgentOs.Tests/bin/Release/net11.0/TestResults/kc_live/.
 #
 # Usage:
 #   ANTHROPIC_API_KEY=... AZURE_OPENAI_API_KEY=... AZURE_OPENAI_ENDPOINT=... \
@@ -38,7 +38,7 @@ dotnet test --project tests/AgentOs.Tests/AgentOs.Tests.csproj \
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 DEST="docs/transcripts/kc_live/${MODE}-${TS}"
-SRC="tests/AgentOs.Tests/bin/Release/net10.0/TestResults"
+SRC="tests/AgentOs.Tests/bin/Release/net11.0/TestResults"
 mkdir -p "$DEST"
 if [ -f "$SRC/kc_live_summary.md" ]; then
   cp "$SRC/kc_live_summary.md" "$DEST/summary.md"

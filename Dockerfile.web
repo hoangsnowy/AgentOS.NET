@@ -4,7 +4,7 @@
 # the SignalR hub lives on the Api side).
 
 # ---- Stage 1: build ----
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # Copy csproj graph + restore (cache layer).
@@ -37,10 +37,10 @@ RUN dotnet publish src/AgentOs.Web/AgentOs.Web.csproj \
     /p:UseAppHost=false
 
 # ---- Stage 2: runtime ----
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 
-# The aspnet:10.0 base image already includes a non-root user 'app' (uid 1654).
+# The aspnet:11.0 base image already includes a non-root user 'app' (uid 1654).
 COPY --from=build --chown=app:app /app/publish .
 USER app
 

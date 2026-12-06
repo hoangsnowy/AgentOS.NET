@@ -272,6 +272,6 @@
         "arrow-left","check","wifi","speaker-high","battery"
     };
 
-    private Task SetTheme(string t) => JS.InvokeVoidAsync("agenticTheme.applyTheme", t).AsTask();
-    private Task SetWallpaper(string w) => JS.InvokeVoidAsync("agenticTheme.applyWallpaper", w).AsTask();
+    private Task SetTheme(string t) => JS.TryInvokeVoidAsync("agenticTheme.applyTheme", t);
+    private Task SetWallpaper(string w) => JS.TryInvokeVoidAsync("agenticTheme.applyWallpaper", w);
 }
