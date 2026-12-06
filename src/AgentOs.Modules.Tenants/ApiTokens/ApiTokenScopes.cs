@@ -10,6 +10,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AgentOs.SharedKernel.Identity;
 
 namespace AgentOs.Modules.Tenants.ApiTokens;
 
@@ -67,6 +68,38 @@ public static class ApiTokenScopes
     /// <summary>The role a token with <paramref name="scopes"/> carries.</summary>
     public static string RoleFor(IEnumerable<string> scopes) => scopes.Contains(Admin, StringComparer.Ordinal) ? "admin" : "member";
 
+    /// <summary>
+    /// The role a NEW token stores and its principal carries (RBAC v2 × E1.3). A service account gets the scope-derived
+    /// role (<see cref="RoleFor"/>: admin scope ⇒ admin, else the legacy member alias). A personal token acts as its owner
+    /// and never carries more than the owner holds: one of the owner's RBAC roles (<see cref="PersonalPreference"/>), with
+    /// <c>admin</c> only under the admin scope — an admin's run/read token falls back to the legacy member alias, a
+    /// subset of admin. An owner with no known role gets <c>viewer</c>. The HTTP method is still gated by the scope
+    /// (<see cref="ApiTokenScopeMiddleware"/>), so the two compose: a token may do what its role permits AND its scope allows.
+    /// </summary>
+    /// <param name="kind">Personal or service.</param>
+    /// <param name="scopes">The normalized scopes.</param>
+    /// <param name="ownerRoles">The creator's realm roles; null = a pre-RBAC caller (admin when <paramref name="isAdmin"/>, else member).</param>
+    /// <param name="isAdmin">The creator holds ManageApiTokens.</param>
+    public static string RoleForToken(string kind, IReadOnlyCollection<string> scopes, IReadOnlyCollection<string>? ownerRoles, bool isAdmin)
+    {
+        ArgumentNullException.ThrowIfNull(scopes);
+        var scoped = RoleFor(scopes);
+        if (!string.Equals(kind, ApiTokenKind.Personal, StringComparison.Ordinal)) { return scoped; }
+        var roles = ownerRoles ?? (isAdmin ? [UserRoles.Admin] : [UserRoles.LegacyMember]);
+        var adminScope = scopes.Contains(Admin, StringComparer.Ordinal);
+        if (roles.Contains(UserRoles.Admin, StringComparer.Ordinal))
+        {
+            return adminScope ? UserRoles.Admin : UserRoles.LegacyMember;
+        }
+        // Not an admin: the admin scope is refused at creation, so only the owner's own roles remain to pick from.
+        return PersonalPreference.FirstOrDefault(r => roles.Contains(r, StringComparer.Ordinal)) ?? UserRoles.Viewer;
+    }
+
+    // A token carries one role: the first the owner holds, the one doing the most work first (run agents before deciding
+    // gates before reading the audit trail). Every entry's permissions are a subset of the owner's.
+    private static readonly string[] PersonalPreference =
+        [UserRoles.LegacyMember, UserRoles.Developer, UserRoles.Approver, UserRoles.Auditor, UserRoles.Viewer];
+
     /// <summary>Scopes for a legacy row that only had a role.</summary>
     public static string FromLegacyRole(string? role) => Format(string.Equals(role, "admin", StringComparison.Ordinal) ? All : [Read, Run]);
 
@@ -80,6 +113,16 @@ public static class ApiTokenScopes
         Admin => 2,
         _ => -1,
     };
+}
+
+/// <summary>Why a member's personal tokens were revoked together (the audit row's detail).</summary>
+public static class ApiTokenRevokeReasons
+{
+    /// <summary>The member was removed from the workspace.</summary>
+    public const string OwnerRemoved = "owner removed";
+
+    /// <summary>The member's roles changed — a personal token keeps the role it was created with, so it goes.</summary>
+    public const string OwnerRolesChanged = "owner roles changed";
 }
 
 /// <summary>API token kinds (E1.3).</summary>

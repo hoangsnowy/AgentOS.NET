@@ -86,7 +86,7 @@ public static partial class MemberRemoval
         int tokensRevoked;
         try
         {
-            tokensRevoked = apiTokens is null ? 0 : await apiTokens.RevokeForOwnerAsync(tenantId, userId, actor.UserId ?? "admin", ct).ConfigureAwait(false);
+            tokensRevoked = apiTokens is null ? 0 : await apiTokens.RevokeForOwnerAsync(tenantId, userId, actor.UserId ?? "admin", ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

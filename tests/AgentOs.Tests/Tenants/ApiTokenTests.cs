@@ -129,6 +129,69 @@ public sealed class ApiTokenTests
         ApiTokenScopes.Allows(null, "read").ShouldBeFalse();
     }
 
+    // RBAC v2 × E1.3: a personal token never carries more than its owner's role; a service account keeps the scope role.
+    [Theory]
+    [InlineData("personal", "read", "viewer", "viewer")]
+    [InlineData("personal", "run", "viewer", "viewer")]               // a viewer's run token can't run agents
+    [InlineData("personal", "run", "auditor", "auditor")]
+    [InlineData("personal", "run", "approver", "approver")]
+    [InlineData("personal", "run", "developer", "developer")]
+    [InlineData("personal", "run", "developer approver", "developer")]
+    [InlineData("personal", "run", "member", "member")]
+    [InlineData("personal", "run", "admin", "member")]                // admin without the admin scope → a subset of admin
+    [InlineData("personal", "admin", "admin", "admin")]
+    [InlineData("service", "run", "viewer", "member")]                // service accounts: the scope-derived role
+    [InlineData("service", "admin", "admin", "admin")]
+    public void RoleForToken_CapsPersonalTokensAtTheOwnersRole(string kind, string scope, string ownerRoles, string expected)
+    {
+        var roles = ownerRoles.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var role = ApiTokenScopes.RoleForToken(kind, ApiTokenScopes.Normalize([scope]), roles, roles.Contains("admin"));
+        role.ShouldBe(expected);
+        if (kind == ApiTokenKind.Personal)
+        {
+            (PermissionMatrix.For(role) & ~PermissionMatrix.For(roles)).ShouldBe(Permission.None);   // never more than the owner
+        }
+    }
+
+    [Theory]
+    [InlineData("platform-admin")]
+    [InlineData("")]
+    public async Task Create_PersonalToken_OwnerWithoutATenantRole_IsRefused(string ownerRoles)
+    {
+        var h = Build();
+        var actor = new ApiTokenActor("pat", "user-pat", IsAdmin: false, Roles: ownerRoles.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            h.Svc.CreateAsync(Request(kind: ApiTokenKind.Personal, scope: ApiTokenScopes.Read, actor: actor), Ct));
+        (await h.Db.ApiTokens.CountAsync(Ct)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Create_PersonalToken_StoresTheOwnersRole_AndTheIdentityCarriesIt()
+    {
+        var h = Build();
+        var viewer = new ApiTokenActor("vera", "user-vera", IsAdmin: false, Roles: [UserRoles.Viewer]);
+        var (info, token) = await h.Svc.CreateAsync(Request(kind: ApiTokenKind.Personal, scope: ApiTokenScopes.Run, actor: viewer), Ct);
+
+        info.Role.ShouldBe(UserRoles.Viewer);
+        (await h.Db.ApiTokens.SingleAsync(Ct)).Role.ShouldBe(UserRoles.Viewer);
+        var identity = await h.Svc.ValidateAsync(token, null, Ct);
+        identity.ShouldNotBeNull();
+        identity.Role.ShouldBe(UserRoles.Viewer);
+        ApiTokenAuthentication.ClaimsFor(identity).Where(c => c.Type == System.Security.Claims.ClaimTypes.Role).Select(c => c.Value)
+            .ShouldBe([UserRoles.Viewer]);
+    }
+
+    [Fact]
+    public async Task RevokeForOwner_RoleChange_RecordsTheReason()
+    {
+        var h = Build();
+        await h.Svc.CreateAsync(Request(name: "bob-1", kind: ApiTokenKind.Personal, actor: Member), Ct);
+        (await h.Svc.RevokeForOwnerAsync("acme", "user-bob", "alice", ApiTokenRevokeReasons.OwnerRolesChanged, Ct)).ShouldBe(1);
+        await h.Audit.Received(1).WriteAsync(
+            Arg.Is<AuditEntry>(e => e.Action == AuditActions.ApiTokenRevoked && e.Target!.Contains("owner roles changed", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
+    }
+
     [Theory]
     [InlineData("GET", "read")]
     [InlineData("HEAD", "read")]
@@ -304,8 +367,8 @@ public sealed class ApiTokenTests
         var (_, ciToken) = await h.Svc.CreateAsync(Request(name: "ci"), Ct);
         var (_, aliceToken) = await h.Svc.CreateAsync(Request(name: "alice-pat", kind: ApiTokenKind.Personal), Ct);
 
-        (await h.Svc.RevokeForOwnerAsync("acme", "user-bob", "alice", Ct)).ShouldBe(2);
-        (await h.Svc.RevokeForOwnerAsync("acme", "user-bob", "alice", Ct)).ShouldBe(0);
+        (await h.Svc.RevokeForOwnerAsync("acme", "user-bob", "alice", ct: Ct)).ShouldBe(2);
+        (await h.Svc.RevokeForOwnerAsync("acme", "user-bob", "alice", ct: Ct)).ShouldBe(0);
 
         (await h.Svc.ValidateAsync(bobToken, null, Ct)).ShouldBeNull();
         (await h.Svc.ValidateAsync(ciToken, null, Ct)).ShouldNotBeNull();

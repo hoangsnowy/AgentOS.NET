@@ -67,11 +67,11 @@ working). **Stage 2 (2026-11-03)** closes that escape. The mechanism, as it stan
      bound to tenant A that names tenant B still sees nothing of B;
    - otherwise the ambient identity (runs, Board sessions, the scheduler's run; every Blazor circuit event through
      `CircuitIdentityHandler`), else the authenticated HTTP request's `tenant` claim, else **none — nothing**.
-4. **Tables** — `RowLevelSecurity.Tables` is the single list (20):
+4. **Tables** — `RowLevelSecurity.Tables` is the single list (21):
    - `pipeline.pipeline_runs`, `run_metrics`, `orchestrations`, `scheduled_runs`;
    - `sessions.sessions`, `session_repos`, `runners`, `ticket_files`, `design_reviews`, `approvals` (E1.5);
    - `tools.tool_invocations`;
-   - `workspaces.workspaces`, `workspace_repos`, `autopilot_events`, `ticket_flows`;
+   - `workspaces.workspaces`, `workspace_repos`, `autopilot_events`, `ticket_flows`, `workspace_members` (E1.2 per-board roles);
    - `memory.nodes`, `memory.edges`;
    - `config.app_config` (stage 2), `tenants.audit_events` (stage 2), `tenants.invitations` (stage 2, GAP-11).
 

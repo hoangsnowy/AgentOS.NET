@@ -1,6 +1,7 @@
 // Tenant identity + admin endpoints. /tenants/me is open to any authenticated user (returns the
-// resolved context); /tenants list + create + member invite require the Admin policy and reach
-// into Keycloak via IKeycloakAdminClient to provision realm users.
+// resolved context + permissions); /tenants list + create need platform-admin; member management (invite, roles,
+// board memberships) needs the ManageMembers permission and reaches into Keycloak via IKeycloakAdminClient; the
+// audit trail needs ViewAudit (RBAC v2, E1.2 — see PermissionMatrix).
 
 using System;
 using System.Collections.Generic;
@@ -11,11 +12,13 @@ using AgentOs.Modules.Tenants.ApiTokens;
 using AgentOs.Modules.Tenants.Email;
 using AgentOs.Modules.Tenants.Invitations;
 using AgentOs.Modules.Tenants.Keycloak;
+using AgentOs.Modules.Workspaces.Access;
 using AgentOs.SharedKernel.Hosting;
 using AgentOs.SharedKernel.Identity;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace AgentOs.Modules.Tenants.Endpoints;
@@ -36,10 +39,11 @@ internal static class TenantEndpoints
             tenant.Roles,
             tenant.IsAuthenticated,
             tenant.IsAdmin,
+            PermissionNames(tenant.IsAuthenticated ? PermissionMatrix.For(tenant.Roles) : Permission.None),
             http.User.IsApiToken() ? ApiTokenAuthentication.AuthMethod : "jwt",
             ApiTokenScopes.Parse(http.User.FindFirst(ApiTokenScopes.ClaimType)?.Value))))
         .WithName("TenantMe")
-        .WithSummary("Resolved tenant + user + roles (and, for an API token, its scopes) for the current request")
+        .WithSummary("Resolved tenant + user + roles + permissions (and, for an API token, its scopes) for the current request")
         .WithTags("Tenants")
         .RequireAuthorization();
 
@@ -171,10 +175,10 @@ internal static class TenantEndpoints
             {
                 return Results.Forbid();
             }
-            var role = string.IsNullOrWhiteSpace(body.Role) ? "member" : body.Role;
-            if (!TenantRoles.IsKnown(role))
+            var role = string.IsNullOrWhiteSpace(body.Role) ? MemberRoles.DefaultRole : body.Role;
+            if (!MemberRoles.IsAllowed(role))
             {
-                return Results.BadRequest(new { error = "role must be 'admin', 'approver' or 'member'" });
+                return Results.BadRequest(new { error = $"role must be one of: {string.Join(", ", UserRoles.Assignable)}" });
             }
             // GAP-11: an invitation is bound to the address it is sent to — no address, no invitation.
             if (string.IsNullOrWhiteSpace(body.Email))
@@ -225,7 +229,7 @@ internal static class TenantEndpoints
         .WithName("TenantsCreateInvitation")
         .WithSummary("Create a single-use, email-bound invitation URL for the tenant (admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // The tenant's invitations, newest first, with their state (pending / accepted / revoked / expired).
         app.MapGet("/tenants/{tenantId}/invitations", async (
@@ -242,9 +246,9 @@ internal static class TenantEndpoints
             return Results.Ok(await signup.ListInvitationsAsync(tenantId, Math.Clamp(max ?? 100, 1, 500), ct).ConfigureAwait(false));
         })
         .WithName("TenantsListInvitations")
-        .WithSummary("List the tenant's invitations and their state (tenant Admin only)")
+        .WithSummary("List the tenant's invitations and their state (ManageMembers: admin)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // Withdraw an unused invitation (GAP-11): its link stops working at once. 409 when it was already used or revoked.
         app.MapPost("/tenants/{tenantId}/invitations/{invitationId:guid}/revoke", async (
@@ -270,9 +274,9 @@ internal static class TenantEndpoints
                 : Results.NotFound();
         })
         .WithName("TenantsRevokeInvitation")
-        .WithSummary("Revoke an unused invitation (tenant Admin only)")
+        .WithSummary("Revoke an unused invitation (ManageMembers: admin)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // Public preview: read an invitation link (no side effects). Lets the signup page show the tenant, role and the
         // (bound) email — or why the link can't be used (status accepted / revoked / expired).
@@ -308,7 +312,7 @@ internal static class TenantEndpoints
         .WithName("TenantsListMembers")
         .WithSummary("List the members of the current tenant (tenant Admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // Change a member's roles (admin/member). Tenant-scoped: an Admin can only touch members of
         // their own tenant, and cannot strip their own last admin role (lock-out guard).
@@ -326,16 +330,10 @@ internal static class TenantEndpoints
             {
                 return Results.Forbid();
             }
-            // An approver is a member too (TenantRoles.Expand); unknown roles are dropped.
-            var roles = TenantRoles.Expand(body.Roles).ToList();
-            if (roles.Count == 0)
+            var roles = MemberRoles.Sanitize(body.Roles);
+            if (MemberRoles.Check(ctx.UserId, userId, roles) is { } refused)
             {
-                return Results.BadRequest(new { error = "roles must contain at least one of: admin, approver, member" });
-            }
-            // Lock-out guard: an Admin editing themselves must keep the admin role.
-            if (string.Equals(ctx.UserId, userId, StringComparison.Ordinal) && !roles.Contains("admin", StringComparer.Ordinal))
-            {
-                return Results.BadRequest(new { error = "You cannot remove your own admin role." });
+                return Results.BadRequest(new { error = refused });
             }
             try
             {
@@ -355,12 +353,19 @@ internal static class TenantEndpoints
                 IpAddress: http.Connection.RemoteIpAddress?.ToString(),
                 UserAgent: http.Request.Headers.UserAgent.ToString(),
                 TimestampUtc: DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            // RBAC v2 × E1.3: a personal API token carries the role its owner held when it was created — revoke them so a
+            // demoted member's token can't keep the old role (the member creates new ones under the new role).
+            if (http.RequestServices.GetService<IApiTokenService>() is { } apiTokens)
+            {
+                await apiTokens.RevokeForOwnerAsync(tenantId, userId, ctx.UserId ?? "admin", ApiTokenRevokeReasons.OwnerRolesChanged, ct)
+                    .ConfigureAwait(false);
+            }
             return Results.Ok(new { userId, roles });
         })
         .WithName("TenantsUpdateMemberRoles")
         .WithSummary("Change a member's roles (tenant Admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // Remove a member from the tenant (deletes the Keycloak user). Cannot remove yourself. Their paired computers are
         // revoked and disconnected too (GAP-04) — a departed member's runner must not keep taking (or answering) work.
@@ -368,7 +373,7 @@ internal static class TenantEndpoints
         .WithName("TenantsRemoveMember")
         .WithSummary("Remove a member from the tenant (tenant Admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         // Trigger a password-reset action email for a member (Keycloak owns the new password).
         app.MapPost("/tenants/{tenantId}/members/{userId}/reset-password", async (
@@ -407,7 +412,7 @@ internal static class TenantEndpoints
         .WithName("TenantsResetMemberPassword")
         .WithSummary("Send a member a password-reset email (tenant Admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
         app.MapGet("/tenants/{tenantId}/audit", async (
             string tenantId,
@@ -424,9 +429,9 @@ internal static class TenantEndpoints
             return Results.Ok(rows);
         })
         .WithName("TenantsAudit")
-        .WithSummary("Audit trail for the current tenant (tenant Admin only)")
+        .WithSummary("Audit trail for the current tenant (admin or auditor)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ViewAudit);
 
         // GAP-11b: walk the tenant's audit hash chain — intact, or the first event that was changed or removed.
         app.MapGet("/tenants/{tenantId}/audit/verify", async (
@@ -444,9 +449,9 @@ internal static class TenantEndpoints
                 report.HeadHash, report.BrokenAt, report.BrokenEventId, report.Problem.ToString(), report.Summary));
         })
         .WithName("TenantsAuditVerify")
-        .WithSummary("Verify the tenant's tamper-evident audit chain (tenant Admin only)")
+        .WithSummary("Verify the tenant's tamper-evident audit chain (ViewAudit: admin or auditor)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ViewAudit);
 
         app.MapPost("/tenants/{tenantId}/members", async (
             string tenantId,
@@ -471,9 +476,11 @@ internal static class TenantEndpoints
             {
                 return Results.NotFound(new { error = $"Tenant '{tenantId}' not found" });
             }
-            var roles = body.Roles is { Count: > 0 }
-                ? body.Roles.Where(r => r is "admin" or "member").Distinct(StringComparer.Ordinal).ToList()
-                : new List<string> { "member" };
+            IReadOnlyList<string> roles = body.Roles is { Count: > 0 } ? MemberRoles.Sanitize(body.Roles) : [MemberRoles.DefaultRole];
+            if (roles.Count == 0)
+            {
+                return Results.BadRequest(new { error = $"roles must contain at least one of: {string.Join(", ", UserRoles.Assignable)}" });
+            }
             try
             {
                 var userId = await kc.CreateUserAsync(
@@ -502,9 +509,82 @@ internal static class TenantEndpoints
         .WithName("TenantsInviteMember")
         .WithSummary("Invite a member into a tenant (admin only)")
         .WithTags("Tenants")
-        .RequireAuthorization("Admin");
+        .RequirePermission(Permission.ManageMembers);
 
+        MapBoardMemberEndpoints(app);
         return app;
+    }
+
+    // RBAC v2 (E1.2): a member's role per board (workspace). The first membership makes a board restricted — only its
+    // members (and tenant-wide admins/auditors) see it. Tenant-scoped like every member route: {tenantId} must be the
+    // caller's own tenant, and the target user must belong to it.
+    private static void MapBoardMemberEndpoints(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/tenants/{tenantId}/boards/{boardId:guid}/members", async (
+            string tenantId, Guid boardId, [Microsoft.AspNetCore.Mvc.FromServices] IWorkspaceMembershipStore store, ITenantContext ctx, CancellationToken ct) =>
+        {
+            if (!string.Equals(ctx.TenantId, tenantId, StringComparison.Ordinal)) { return Results.Forbid(); }
+            var rows = await store.ListAsync(tenantId, boardId, ct).ConfigureAwait(false);
+            return Results.Ok(rows);
+        })
+        .WithName("TenantsListBoardMembers")
+        .WithSummary("List a board's members and their board roles (admin only)")
+        .WithTags("Tenants")
+        .RequirePermission(Permission.ManageMembers);
+
+        app.MapPut("/tenants/{tenantId}/boards/{boardId:guid}/members/{userId}", async (
+            string tenantId, Guid boardId, string userId, SetBoardRoleRequest body, [Microsoft.AspNetCore.Mvc.FromServices] IWorkspaceMembershipStore store,
+            IKeycloakAdminClient kc, IAuditLog audit, ITenantContext ctx, HttpContext http, CancellationToken ct) =>
+        {
+            if (!string.Equals(ctx.TenantId, tenantId, StringComparison.Ordinal)) { return Results.Forbid(); }
+            if (!UserRoles.IsWorkspaceAssignable(body.Role))
+            {
+                return Results.BadRequest(new { error = $"role must be one of: {string.Join(", ", UserRoles.WorkspaceAssignable)}" });
+            }
+            try
+            {
+                if (!await UserInTenantAsync(kc, userId, tenantId, ct).ConfigureAwait(false)) { return Results.NotFound(); }
+                var row = await store.SetAsync(tenantId, boardId, userId, body.Role, ctx.UserId, ct).ConfigureAwait(false);
+                await audit.WriteAsync(new AuditEntry(
+                    Guid.NewGuid(), tenantId, ctx.UserId, AuditActions.BoardRoleSet,
+                    Target: $"board={boardId},user={userId},role={body.Role}",
+                    IpAddress: http.Connection.RemoteIpAddress?.ToString(),
+                    UserAgent: http.Request.Headers.UserAgent.ToString(),
+                    TimestampUtc: DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+                return Results.Ok(row);
+            }
+            catch (KeyNotFoundException)
+            {
+                return Results.NotFound();
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Problem(title: "Keycloak lookup failed", detail: ex.Message, statusCode: StatusCodes.Status502BadGateway);
+            }
+        })
+        .WithName("TenantsSetBoardRole")
+        .WithSummary("Give a member a role on one board (admin only)")
+        .WithTags("Tenants")
+        .RequirePermission(Permission.ManageMembers);
+
+        app.MapDelete("/tenants/{tenantId}/boards/{boardId:guid}/members/{userId}", async (
+            string tenantId, Guid boardId, string userId, [Microsoft.AspNetCore.Mvc.FromServices] IWorkspaceMembershipStore store, IAuditLog audit,
+            ITenantContext ctx, HttpContext http, CancellationToken ct) =>
+        {
+            if (!string.Equals(ctx.TenantId, tenantId, StringComparison.Ordinal)) { return Results.Forbid(); }
+            if (!await store.RemoveAsync(tenantId, boardId, userId, ct).ConfigureAwait(false)) { return Results.NotFound(); }
+            await audit.WriteAsync(new AuditEntry(
+                Guid.NewGuid(), tenantId, ctx.UserId, AuditActions.BoardRoleRemoved,
+                Target: $"board={boardId},user={userId}",
+                IpAddress: http.Connection.RemoteIpAddress?.ToString(),
+                UserAgent: http.Request.Headers.UserAgent.ToString(),
+                TimestampUtc: DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            return Results.NoContent();
+        })
+        .WithName("TenantsRemoveBoardRole")
+        .WithSummary("Take a member off one board (admin only)")
+        .WithTags("Tenants")
+        .RequirePermission(Permission.ManageMembers);
     }
 
     private static readonly string[] AdminRole = new[] { "admin" };
@@ -568,6 +648,10 @@ internal static class TenantEndpoints
     /// on an arbitrary user id — this confirms the target actually belongs to the caller's tenant before a
     /// re-role / delete / password-reset. Throws <see cref="InvalidOperationException"/> if Keycloak is
     /// unreachable (callers map it to 502, same as the mutating call).</summary>
+    /// <summary>The single permissions in <paramref name="granted"/>, by name (RBAC v2 — what /tenants/me reports).</summary>
+    internal static IReadOnlyList<string> PermissionNames(Permission granted) =>
+        [.. PermissionMatrix.Each.Where(p => granted.Has(p)).Select(p => p.ToString())];
+
     private static async Task<bool> UserInTenantAsync(
         IKeycloakAdminClient kc, string userId, string tenantId, CancellationToken ct)
     {
@@ -576,8 +660,12 @@ internal static class TenantEndpoints
     }
 }
 
-/// <summary>Response shape for GET /tenants/me. <c>AuthMethod</c> is <c>jwt</c> or <c>api_token</c>; <c>Scopes</c> is
-/// empty for a Keycloak (JWT) caller.</summary>
+/// <summary>Body of PUT /tenants/{tenantId}/boards/{boardId}/members/{userId}.</summary>
+public sealed record SetBoardRoleRequest(string Role);
+
+/// <summary>Response shape for GET /tenants/me. <c>Permissions</c> are the RBAC v2 permissions the caller's roles grant
+/// (tenant scope); <c>AuthMethod</c> is <c>jwt</c> or <c>api_token</c>; <c>Scopes</c> is empty for a Keycloak (JWT)
+/// caller.</summary>
 public sealed record TenantMeResponse(
     string TenantId,
     string? UserId,
@@ -585,6 +673,7 @@ public sealed record TenantMeResponse(
     IReadOnlyList<string> Roles,
     bool IsAuthenticated,
     bool IsAdmin,
+    IReadOnlyList<string> Permissions,
     string AuthMethod,
     IReadOnlyList<string> Scopes);
 

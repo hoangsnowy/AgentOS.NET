@@ -20,6 +20,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Modules.Tenants.Invitations;
 using AgentOs.Modules.Tenants.Keycloak;
+using AgentOs.SharedKernel.Identity;
 using AgentOs.SharedKernel.Logging;
 using AgentOs.SharedKernel.Persistence;
 using Microsoft.AspNetCore.DataProtection;
@@ -220,8 +221,9 @@ internal sealed partial class TenantSignupService : ITenantSignupService
                 username: request.Username,
                 email: invitation.Email,
                 tenantId: invitation.TenantId,
-                // An invited approver is a member too (TenantRoles.Expand).
-                realmRoles: TenantRoles.Expand([invitation.Role]),
+                // RBAC v2: the invitation's role as-is (MemberRoles) — an approver is NOT also made a member: approver
+                // alone passes every read (Member policy = ViewWork) and must not gain RunAgents / ManageWorkspaces.
+                realmRoles: MemberRoles.Sanitize([invitation.Role]) is { Count: > 0 } allowed ? [.. allowed] : [MemberRoles.DefaultRole],
                 sendVerifyEmail: true,
                 password: request.Password,
                 ct: CancellationToken.None).ConfigureAwait(false);
@@ -307,10 +309,10 @@ internal sealed partial class TenantSignupService : ITenantSignupService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(actor);
-        // admin, approver or member (E1.5): the realm roles it amounts to are expanded when the account is created.
-        if (!TenantRoles.IsKnown(role))
+        // RBAC v2: one of the five roles (or the legacy 'member' alias); the account gets exactly that realm role.
+        if (!MemberRoles.IsAllowed(role))
         {
-            throw new ArgumentException("The role must be 'admin', 'approver' or 'member'.", nameof(role));
+            throw new ArgumentException($"The role must be one of: {string.Join(", ", UserRoles.Assignable)}.", nameof(role));
         }
         var address = email?.Trim() ?? string.Empty;
         var (emailOk, emailErr) = SignupValidation.ValidateEmail(address);

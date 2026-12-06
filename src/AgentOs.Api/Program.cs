@@ -222,19 +222,19 @@ app.MapGet("/health/llm", (IOptions<LlmOptions> llm) =>
    .WithName("HealthLlm")
    .WithSummary("LLM provider configuration readiness (not a pod-recycle signal)")
    .WithTags("Meta")
-   .RequireAuthorization();
+   .RequirePermission(Permission.ManageSettings);   // RBAC v2: provider configuration is a settings read
 
 // E1.3: every module REST route under /v1 (+ its deprecated unversioned twin); SignalR hubs stay at their own path.
 app.MapVersionedModuleEndpoints(routes => routes.MapPost("/llm/test", LlmTestAsync)
    .WithName("LlmTest")
    .WithSummary("Probe the configured LLM provider with a minimal call")
    .WithTags("Settings")
-   .RequireAuthorization());
+   .RequirePermission(Permission.ManageSettings));
 
 // Epic E4 — MCP HTTP endpoint at /mcp. Streamable HTTP per spec. RequireAuthorization so an
 // anonymous caller can't drive the full 5-agent LLM pipeline (uncapped spend) or read another
 // tenant's runs — every sibling REST route is gated, this one must be too.
-app.MapMcp("/mcp").RequireAuthorization();
+app.MapMcp("/mcp").RequirePermission(Permission.RunAgents);
 
 // Settings "Test" — probe one provider (?provider=, from the Model keys cards; allow-listed by LlmProbe) or, with
 // none named, the Orchestrator's configured provider, with a minimal call.

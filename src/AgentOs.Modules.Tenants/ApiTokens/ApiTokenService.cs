@@ -36,23 +36,27 @@ public sealed record ApiTokenInfo(Guid Id, string Name, string Prefix, string Ki
     /// <summary>Usable right now.</summary>
     public bool IsActive(DateTimeOffset now) => RevokedAtUtc is null && ExpiresAtUtc > now;
 
-    /// <summary>The role the token's principal carries.</summary>
-    public string Role => ApiTokenScopes.RoleFor(Scopes);
+    /// <summary>The role the token's principal carries (stored at creation; see <see cref="ApiTokenScopes.RoleForToken"/>).</summary>
+    public string Role { get; init; } = ApiTokenScopes.RoleFor(Scopes);
 }
 
 /// <summary>A token that passed validation.</summary>
 public sealed record ApiTokenIdentity(Guid Id, string TenantId, string Name, string Kind, IReadOnlyList<string> Scopes,
     string? OwnerUserId, string CreatedBy, DateTimeOffset ExpiresAtUtc)
 {
-    /// <summary>The role the token's principal carries.</summary>
-    public string Role => ApiTokenScopes.RoleFor(Scopes);
+    /// <summary>The role the token's principal carries (stored at creation; see <see cref="ApiTokenScopes.RoleForToken"/>).</summary>
+    public string Role { get; init; } = ApiTokenScopes.RoleFor(Scopes);
 }
 
 /// <summary>Who creates / lists / revokes tokens.</summary>
 /// <param name="Name">Display name for the audit trail and "created by".</param>
 /// <param name="UserId">Keycloak user id (the owner of personal tokens).</param>
-/// <param name="IsAdmin">Tenant admin: may create service accounts + admin-scoped tokens and see / revoke every token.</param>
-public sealed record ApiTokenActor(string Name, string? UserId, bool IsAdmin);
+/// <param name="IsAdmin">Holds <c>ManageApiTokens</c> (RBAC v2): may create service accounts + admin-scoped tokens and see /
+/// revoke every token.</param>
+/// <param name="Roles">The actor's realm roles (RBAC v2). A personal token never carries more than these
+/// (<see cref="ApiTokenScopes.RoleForToken"/>). Null = a pre-RBAC caller: treated as <c>admin</c> when
+/// <paramref name="IsAdmin"/>, else the legacy <c>member</c>.</param>
+public sealed record ApiTokenActor(string Name, string? UserId, bool IsAdmin, IReadOnlyCollection<string>? Roles = null);
 
 /// <summary>What to create.</summary>
 public sealed record ApiTokenRequest(string TenantId, string Name, string Kind, IReadOnlyCollection<string> Scopes, int ExpiresInDays, ApiTokenActor Actor);
@@ -72,8 +76,10 @@ public interface IApiTokenService
     /// <summary>Revoke a token (admin: any of the tenant's; member: their own). False when not found / not allowed / already revoked.</summary>
     Task<bool> RevokeAsync(string tenantId, Guid id, ApiTokenActor actor, CancellationToken ct = default);
 
-    /// <summary>Revoke every active personal token <paramref name="ownerUserId"/> holds in the tenant (member removal). Returns the count.</summary>
-    Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor, CancellationToken ct = default);
+    /// <summary>Revoke every active personal token <paramref name="ownerUserId"/> holds in the tenant (member removal, or a
+    /// role change: a personal token carries its owner's role from creation, so it must not outlive a demotion). Returns the count.</summary>
+    Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor,
+        string reason = ApiTokenRevokeReasons.OwnerRemoved, CancellationToken ct = default);
 
     /// <summary>The longest expiry, in days, a new token may have.</summary>
     Task<int> MaxLifetimeDaysAsync(string tenantId, CancellationToken ct = default);
@@ -179,6 +185,12 @@ internal sealed partial class ApiTokenService(
         {
             throw new InvalidOperationException("A personal token needs a signed-in user to act as.");
         }
+        if (request.Kind == ApiTokenKind.Personal && actor.Roles is { } ownerRoles
+            && !ownerRoles.Any(AgentOs.SharedKernel.Identity.PermissionMatrix.Roles.ContainsKey))
+        {
+            // RBAC v2: a personal token acts with its owner's role — an account with no role in this workspace has none to give.
+            throw new InvalidOperationException("Your account has no role in this workspace, so it can't create a personal token.");
+        }
         var maxDays = await MaxLifetimeDaysAsync(request.TenantId, ct).ConfigureAwait(false);
         if (request.ExpiresInDays < 1 || request.ExpiresInDays > maxDays)
         {
@@ -199,7 +211,7 @@ internal sealed partial class ApiTokenService(
             Kind = request.Kind,
             Scopes = ApiTokenScopes.Format(scopes),
             OwnerUserId = request.Kind == ApiTokenKind.Personal ? actor.UserId : null,
-            Role = ApiTokenScopes.RoleFor(scopes),
+            Role = ApiTokenScopes.RoleForToken(request.Kind, scopes, actor.Roles, actor.IsAdmin),
             CreatedBy = actor.Name,
             CreatedAtUtc = now,
             ExpiresAtUtc = now.AddDays(request.ExpiresInDays),
@@ -207,7 +219,7 @@ internal sealed partial class ApiTokenService(
         db.ApiTokens.Add(entity);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(new AuditEntry(Guid.NewGuid(), request.TenantId, actor.Name, AuditActions.ApiTokenCreated,
-            $"{entity.Name} ({prefix}, {entity.Kind}, {entity.Scopes}, {request.ExpiresInDays} d)", null, null, now), ct).ConfigureAwait(false);
+            $"{entity.Name} ({prefix}, {entity.Kind}, {entity.Scopes}, role {entity.Role}, {request.ExpiresInDays} d)", null, null, now), ct).ConfigureAwait(false);
         return (ToInfo(entity), token);
     }
 
@@ -238,7 +250,8 @@ internal sealed partial class ApiTokenService(
         return true;
     }
 
-    public async Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor, CancellationToken ct = default)
+    public async Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor,
+        string reason = ApiTokenRevokeReasons.OwnerRemoved, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(ownerUserId);
         var rows = await db.ApiTokens
@@ -251,7 +264,7 @@ internal sealed partial class ApiTokenService(
         foreach (var row in rows)
         {
             await audit.WriteAsync(new AuditEntry(Guid.NewGuid(), tenantId, actor, AuditActions.ApiTokenRevoked,
-                $"{row.Name} ({row.Prefix}, {row.Kind}, owner removed)", null, null, now), ct).ConfigureAwait(false);
+                $"{row.Name} ({row.Prefix}, {row.Kind}, {reason})", null, null, now), ct).ConfigureAwait(false);
         }
         return rows.Count;
     }
@@ -301,14 +314,22 @@ internal sealed partial class ApiTokenService(
                 $"{entity.Name} ({entity.Prefix}, {entity.Kind}, {entity.Scopes})", use?.IpAddress, use?.UserAgent, now), ct).ConfigureAwait(false);
         }
         return new ApiTokenIdentity(entity.Id, entity.TenantId, entity.Name, entity.Kind, ScopesOf(entity), entity.OwnerUserId,
-            entity.CreatedBy, entity.ExpiresAtUtc);
+            entity.CreatedBy, entity.ExpiresAtUtc) { Role = RoleOf(entity) };
     }
 
     private static IReadOnlyList<string> ScopesOf(ApiTokenEntity t)
         => ApiTokenScopes.Parse(string.IsNullOrWhiteSpace(t.Scopes) ? ApiTokenScopes.FromLegacyRole(t.Role) : t.Scopes);
 
     private static ApiTokenInfo ToInfo(ApiTokenEntity t)
-        => new(t.Id, t.Name, t.Prefix, t.Kind, ScopesOf(t), t.OwnerUserId, t.CreatedBy, t.CreatedAtUtc, t.ExpiresAtUtc, t.LastUsedAtUtc, t.RevokedAtUtc);
+        => new(t.Id, t.Name, t.Prefix, t.Kind, ScopesOf(t), t.OwnerUserId, t.CreatedBy, t.CreatedAtUtc, t.ExpiresAtUtc, t.LastUsedAtUtc, t.RevokedAtUtc)
+        {
+            Role = RoleOf(t),
+        };
+
+    // The stored role (RBAC v2: capped to the owner's role for personal tokens); a row with an unknown role falls back to
+    // the scope-derived one. Never platform-admin: RoleForToken never stores it and PermissionMatrix grants it nothing.
+    private static string RoleOf(ApiTokenEntity t)
+        => AgentOs.SharedKernel.Identity.PermissionMatrix.Roles.ContainsKey(t.Role) ? t.Role : ApiTokenScopes.RoleFor(ScopesOf(t));
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "API token {TokenId} ({Prefix}) authenticated.")]
     private static partial void LogUsed(ILogger logger, Guid tokenId, string prefix);
@@ -353,7 +374,8 @@ internal sealed class NullApiTokenService : IApiTokenService
 
     public Task<bool> RevokeAsync(string tenantId, Guid id, ApiTokenActor actor, CancellationToken ct = default) => Task.FromResult(false);
 
-    public Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor, CancellationToken ct = default) => Task.FromResult(0);
+    public Task<int> RevokeForOwnerAsync(string tenantId, string ownerUserId, string actor,
+        string reason = ApiTokenRevokeReasons.OwnerRemoved, CancellationToken ct = default) => Task.FromResult(0);
 
     public Task<int> MaxLifetimeDaysAsync(string tenantId, CancellationToken ct = default) => Task.FromResult(ApiTokenFormat.DefaultMaxLifetimeDays);
 

@@ -80,8 +80,11 @@ same `tenant`, `sub`, name and role claims a JWT would.
 
 Created in the desktop, **Settings → People & data → API tokens**:
 
-- **Personal token** — any member. Acts as that member (`sub` = their user id; runs are attributed to them). Revoked
-  automatically when the member is removed from the workspace.
+- **Personal token** — any member, whatever their role. Acts as that member (`sub` = their user id; runs are
+  attributed to them) and never with more than their role ([RBAC v2](CONFIG.md#roles-and-permissions-rbac-v2)): the
+  token carries one of the owner's roles at creation (developer before approver before auditor before viewer; an
+  admin's token is `admin` only with the admin scope, otherwise the legacy `member`). Revoked automatically when the
+  member is removed from the workspace **or their roles change**.
 - **Service account** — workspace admins only. A workspace identity for CI (`sub` = `apitoken:<id>`, name
   `service:<name>`), not tied to a person.
 
@@ -93,6 +96,8 @@ Each token has a **scope** (closed upwards — admin includes run includes read)
 | `run` | also `POST` / `PUT` / `PATCH` / `DELETE` — start pipeline runs, upload ticket files, call `/mcp` |
 | `admin` | also the workspace-admin routes (the principal gets the `admin` role). Admins only. Never `platform-admin`. |
 
+Scope and role compose: a request must be allowed by the token's scope (HTTP method) **and** by the RBAC v2
+permission the route requires (`perm:*` policies) for the token's role — on `/v1` and on the deprecated twin alike.
 A request whose method needs a scope the token lacks gets `403` (`application/problem+json`, *Insufficient token
 scope*). An invalid, revoked or expired token gets `401` with `WWW-Authenticate: Bearer error="invalid_token"`.
 

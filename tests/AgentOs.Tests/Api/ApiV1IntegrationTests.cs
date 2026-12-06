@@ -247,8 +247,9 @@ public sealed class ApiV1IntegrationTests(ApiHostFixture api) : IClassFixture<Ap
         using var anonymous = api.ClientWith(null);
         using var token = api.ClientWith(await api.CreateTokenAsync(ApiTokenScopes.Read));
 
-        (await anonymous.GetAsync("/health/llm", Ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        (await token.GetAsync("/health/llm", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        // /v1/tenants/me only needs a signed-in caller (RBAC v2 gates /health/llm behind ManageSettings).
+        (await anonymous.GetAsync("/v1/tenants/me", Ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await token.GetAsync("/v1/tenants/me", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     // ── versioning + deprecation ────────────────────────────────────────────────────────────────────────────────────

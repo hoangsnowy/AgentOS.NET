@@ -76,7 +76,7 @@ Status: ✅ shipped + verified · 🟡 partial · ❌ absent. "Where" cites the 
 |---|---|---|---|---|---|
 | 1 | SSO | Entra ID / Okta / ADFS / Google via OIDC or SAML, MFA policy, JIT provisioning | ❌ Keycloak local users only | realm has no `identityProviders` | **E1.1** |
 | 2 | Provisioning | SCIM 2.0 create/update/**deprovision** → sessions revoked | ❌ | — | **E2.1** |
-| 3 | RBAC | viewer · developer · approver · admin · auditor; per-workspace scope; custom roles later | 🟡 4 roles (admin · approver · member · platform-admin) | `IdentityModule.cs`; `TenantRoles.cs` | **E1.2** |
+| 3 | RBAC | viewer · developer · approver · admin · auditor; per-workspace scope; custom roles later | 🟡 5 roles + permission matrix + per-board memberships shipped (E1.2), enforced on endpoints + desktop; pending lab / full-stack verification per role; custom roles later | `PermissionMatrix.cs`, `WorkspaceMemberships.cs`, [CONFIG.md](../CONFIG.md#roles-and-permissions-rbac-v2) | **E1.2** |
 | 4 | Machine access | API tokens / service accounts, scoped + expiring, for CI and the CLI | 🟡 shipped, lab CI run pending | personal tokens + service accounts, salted HMAC, scopes read/run/admin, max-lifetime setting, audited (`ApiTokens/*`, `ApiTokenTests`, `ApiV1IntegrationTests`); VS Code extension uses them | **E1.3** |
 | 5 | API contract | versioned REST (`/v1`), published OpenAPI, deprecation policy | ✅ | `/v1` + deprecated unversioned twins with `Deprecation`/`Sunset` (`ApiVersioning.cs`); [`openapi-v1.json`](../api/openapi-v1.json) gated by a test; [API.md § Deprecation policy](../API.md#deprecation-policy) | **E1.3** |
 | 6 | Tenant isolation | DB-enforced, proven by test | 🟡 EF filters + E2E (#192), no RLS | plan 0.9 | **E0.1** |

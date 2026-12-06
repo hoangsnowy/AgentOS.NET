@@ -85,8 +85,8 @@ public sealed partial class PublicLinkTests
         {
             var signup = Substitute.For<ITenantSignupService>();
             // GAP-11: an invitation is single-use and bound to the address it is sent to — the service mints it
-            // for that email and audits it with the caller as actor.
-            signup.CreateInvitationAsync("acme", "member", "bob@acme.test", Arg.Any<TimeSpan>(), Arg.Any<AuditActor>(), Arg.Any<CancellationToken>())
+            // for that email and audits it with the caller as actor. RBAC v2 default role: developer.
+            signup.CreateInvitationAsync("acme", MemberRoles.DefaultRole, "bob@acme.test", Arg.Any<TimeSpan>(), Arg.Any<AuditActor>(), Arg.Any<CancellationToken>())
                 .Returns(new InvitationToken(Guid.NewGuid(), "tok/1", DateTimeOffset.UtcNow.AddHours(1)));
             services.AddSingleton(signup);
             services.AddSingleton(Substitute.For<IAuditLog>());

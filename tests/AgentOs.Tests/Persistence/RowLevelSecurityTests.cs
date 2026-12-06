@@ -52,7 +52,7 @@ public sealed class RowLevelSecurityTests
     [Fact]
     public void Tables_StageTwo_IncludeAppConfigAuditEventsAndInvitations()
     {
-        RowLevelSecurity.Tables.Count.ShouldBe(20);
+        RowLevelSecurity.Tables.Count.ShouldBe(21);
         RowLevelSecurity.Tables.ShouldContain(("config", "app_config"));
         RowLevelSecurity.Tables.ShouldContain(("tenants", "audit_events"));
         RowLevelSecurity.Tables.ShouldContain(("tenants", "invitations"));
@@ -62,6 +62,7 @@ public sealed class RowLevelSecurityTests
         RowLevelSecurity.Tables.ShouldContain(("sessions", "approvals"));
         RowLevelSecurity.Tables.ShouldContain(("workspaces", "ticket_flows"));
         RowLevelSecurity.Tables.ShouldContain(("memory", "nodes"));
+        RowLevelSecurity.Tables.ShouldContain(("workspaces", "workspace_members"));   // E1.2 per-board roles
         RowLevelSecurity.Tables.Distinct().Count().ShouldBe(RowLevelSecurity.Tables.Count);
         RowLevelSecurity.ExemptTables.Keys.ShouldBe(["tenants.api_tokens"]);
         RowLevelSecurity.ExemptTables.Keys.ShouldNotContain(k => RowLevelSecurity.Tables.Any(t => $"{t.Schema}.{t.Table}" == k));

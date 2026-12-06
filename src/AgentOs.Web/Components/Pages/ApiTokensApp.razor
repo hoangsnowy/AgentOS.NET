@@ -123,7 +123,7 @@ else
     private bool _busy;
     // Null = the sign-in carries no tenant claim: fail closed (GAP-17), never the shared "default" tenant.
     private string? _tenantId;
-    private ApiTokenActor _actor = new("member", null, false);
+    private ApiTokenActor _actor = new("member", null, false, []);
     private string _name = string.Empty;
     private string _kind = ApiTokenKind.Personal;
     private string _scope = ApiTokenScopes.Read;
@@ -137,9 +137,10 @@ else
         if (AuthState is not null)
         {
             var state = await AuthState;
-            _isAdmin = state.User.IsAdmin();
+            _isAdmin = state.User.Can(Permission.ManageApiTokens); // RBAC v2 re-check (PermissionMatrix)
             _tenantId = state.User.GetTenantId();
-            _actor = new ApiTokenActor(state.User.Identity?.Name ?? "member", state.User.GetUserId(), _isAdmin);
+            // RBAC v2: the signed-in roles cap what a personal token may carry (ApiTokenScopes.RoleForToken).
+            _actor = new ApiTokenActor(state.User.Identity?.Name ?? "member", state.User.GetUserId(), _isAdmin, [.. state.User.GetRoles()]);
         }
         // Admins mostly create CI identities; members can only create personal tokens.
         _kind = _isAdmin ? ApiTokenKind.Service : ApiTokenKind.Personal;

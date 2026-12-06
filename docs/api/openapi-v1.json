@@ -164,7 +164,7 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "Resolved tenant \u002B user \u002B roles (and, for an API token, its scopes) for the current request",
+        "summary": "Resolved tenant \u002B user \u002B roles \u002B permissions (and, for an API token, its scopes) for the current request",
         "operationId": "TenantMe",
         "responses": {
           "200": {
@@ -270,7 +270,7 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "List the tenant\u0027s invitations and their state (tenant Admin only)",
+        "summary": "List the tenant\u0027s invitations and their state (ManageMembers: admin)",
         "operationId": "TenantsListInvitations",
         "parameters": [
           {
@@ -306,7 +306,7 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "Revoke an unused invitation (tenant Admin only)",
+        "summary": "Revoke an unused invitation (ManageMembers: admin)",
         "operationId": "TenantsRevokeInvitation",
         "parameters": [
           {
@@ -523,7 +523,7 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "Audit trail for the current tenant (tenant Admin only)",
+        "summary": "Audit trail for the current tenant (admin or auditor)",
         "operationId": "TenantsAudit",
         "parameters": [
           {
@@ -559,11 +559,134 @@
         "tags": [
           "Tenants"
         ],
-        "summary": "Verify the tenant\u0027s tamper-evident audit chain (tenant Admin only)",
+        "summary": "Verify the tenant\u0027s tamper-evident audit chain (ViewAudit: admin or auditor)",
         "operationId": "TenantsAuditVerify",
         "parameters": [
           {
             "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenantId}/boards/{boardId}/members": {
+      "get": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "List a board\u0027s members and their board roles (admin only)",
+        "operationId": "TenantsListBoardMembers",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "boardId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenantId}/boards/{boardId}/members/{userId}": {
+      "put": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "Give a member a role on one board (admin only)",
+        "operationId": "TenantsSetBoardRole",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "boardId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBoardRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "Take a member off one board (admin only)",
+        "operationId": "TenantsRemoveBoardRole",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "boardId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
             "in": "path",
             "required": true,
             "schema": {
@@ -2693,6 +2816,17 @@
             ],
             "format": "int32",
             "default": 0
+          }
+        }
+      },
+      "SetBoardRoleRequest": {
+        "required": [
+          "role"
+        ],
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
           }
         }
       },

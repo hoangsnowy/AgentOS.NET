@@ -214,7 +214,7 @@ public sealed class MemberRemovalTests
     public async Task RemoveAsync_RevokesPersonalApiTokens_BeforeTheDelete_AndAuditsTheCount()
     {
         var tokens = Substitute.For<AgentOs.Modules.Tenants.ApiTokens.IApiTokenService>();
-        tokens.RevokeForOwnerAsync("t1", "leaver", "admin", Arg.Any<CancellationToken>()).Returns(_ =>
+        tokens.RevokeForOwnerAsync("t1", "leaver", "admin", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ =>
         {
             _steps.Add("tokens");
             return Task.FromResult(2);
@@ -232,7 +232,7 @@ public sealed class MemberRemovalTests
     public async Task RemoveAsync_TokenRevokeFails_RemovesNothing()
     {
         var tokens = Substitute.For<AgentOs.Modules.Tenants.ApiTokens.IApiTokenService>();
-        tokens.RevokeForOwnerAsync("t1", "leaver", Arg.Any<string>(), Arg.Any<CancellationToken>())
+        tokens.RevokeForOwnerAsync("t1", "leaver", Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("database unavailable"));
 
         var result = await MemberRemoval.RemoveAsync("t1", "leaver", new MemberRemovalActor("admin"),
