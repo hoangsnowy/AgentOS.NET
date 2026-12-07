@@ -37,3 +37,10 @@
   `settings-github.html` (#311 — Remove saved token + confirm dialog, Removed / Test results). More token gaps: no
   backdrop-dim token (cards use `rgba(0,0,0,.32)`), and white text on dark `--err` (#ff7b63) is low contrast — the
   running app's danger button has the same issue, so it needs a token fix designed in Claude Design.
+- 2026-12-07: pushed `users-roles.html` + `users-board-access.html` (#333 RBAC v2, #326 single-use invitations),
+  `board-approvals.html` + `settings-approvals.html` (#328, #317/#320), `board-trackers.html` (#334 Jira / Azure DevOps
+  Boards), and replaced `settings-api-tokens.html` (#332 — personal vs service-account tokens, scopes) and
+  `settings-audit-log.html` (#326 Verify chain). Both replaced cards now use the shared frame instead of an inlined token
+  copy. More token gaps: the app defines `--ok-text` / `--warn-text` / `--accent-text` (app.css) but the project doesn't;
+  no info-status token (cards use `--accent-soft`); no input-surface token (dark inputs = `--panel`); white on dark
+  `--accent` is low contrast too. All to be designed in Claude Design first.
