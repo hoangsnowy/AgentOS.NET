@@ -162,7 +162,7 @@
     <!-- Transitive of Aspire.Hosting — its default 2.5.192 carries GHSA-hv8m-jj95-wg3x (NU1903).
          Promoted to a direct reference in AppHost + E2E.Tests to force the patched version. 3.0.0-3.1.8
          also carry GHSA-qhrr-8q5h-9q3h (NU1902, published 2026-10-15) — floor is 3.1.9. -->
-    <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <PackageVersion Include="MessagePack" Version="4.0.0" />
 
     <!-- OpenTelemetry (instrumentation pinned to 1.15.x line) -->
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
