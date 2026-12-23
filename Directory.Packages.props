@@ -80,6 +80,9 @@
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.0" />
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
+    <!-- Transitive of Microsoft.IdentityModel.* (JWT / OIDC), pinned past GHSA-jhxf-6qff-p2jg (CVE-2026-128145,
+         denial of service, published 2026-12-10): 10.0.0-10.0.15 and 11.0.0 are affected. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
     <!-- In-memory test server for host-pipeline integration tests (forwarded headers, host filter, sign-out, CSRF). -->
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
 
@@ -163,6 +166,8 @@
          Promoted to a direct reference in AppHost + E2E.Tests to force the patched version. 3.0.0-3.1.8
          also carry GHSA-qhrr-8q5h-9q3h (NU1902, published 2026-10-15) — floor is 3.1.9. -->
     <PackageVersion Include="MessagePack" Version="4.0.0" />
+    <!-- Transitive of Aspire.Hosting, pinned past GHSA-r5w3-c3gf-w53h (CVE-2026-142212, stack exhaustion, floor 18.1.2). -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
 
     <!-- OpenTelemetry (instrumentation pinned to 1.15.x line) -->
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
