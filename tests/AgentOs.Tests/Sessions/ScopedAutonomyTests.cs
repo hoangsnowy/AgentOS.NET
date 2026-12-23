@@ -152,6 +152,40 @@ public sealed class TestDataTests
         data.ShouldHaveSingleItem().ShouldBe(("CHESS_LIBRARY_PATH", dir));
     }
 
+    [Theory]
+    [InlineData(@"D:\ChessBooks", true, "Read(//d/ChessBooks/**)")]
+    [InlineData(@"D:\Chess Books\", true, "Read(//d/Chess Books/**)")]
+    [InlineData(@"D:\data\games.pgn", false, "Read(//d/data/games.pgn)")]
+    [InlineData("/data/chess", true, "Read(//data/chess/**)")]
+    [InlineData(@"D:\", true, null)]                 // never a whole drive
+    [InlineData("/", true, null)]
+    [InlineData(@"D:\data\..\..", true, null)]
+    [InlineData(@"D:\data*", true, null)]            // would match more than the folder
+    [InlineData(@"D:\a),Bash(rm", true, null)]       // would end the rule and start another
+    public void ReadRule_CoversExactlyThatPathOrNothing(string path, bool isFolder, string? expected) =>
+        TestData.ReadRule(path, isFolder).ShouldBe(expected);
+
+    [Fact]
+    public void ArgsFor_ClaudeWithTestData_MayReadItAndNothingMore()
+    {
+        var dir = Directory.CreateTempSubdirectory("agentos-data-").FullName;
+        try
+        {
+            var plain = ScopedAutonomy.ArgsFor("claude");
+            var rule = TestData.ReadRule(dir, isFolder: true).ShouldNotBeNull();
+
+            var args = ScopedAutonomy.ArgsFor("claude", [("CHESS_LIBRARY_PATH", dir), ("SAME", dir)]);
+
+            args.Except(plain).ShouldBe([rule]);        // one read rule: no --add-dir, no edit rule
+            Array.IndexOf(args, rule).ShouldBeLessThan(Array.IndexOf(args, "--disallowedTools"));
+            ScopedAutonomy.ArgsFor("codex", [("CHESS_LIBRARY_PATH", dir)]).ShouldBe(ScopedAutonomy.ArgsFor("codex"));
+        }
+        finally
+        {
+            Directory.Delete(dir);
+        }
+    }
+
     [Fact]
     public void PromptNote_NamesTheDataButNeverThePath()
     {

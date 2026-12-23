@@ -341,12 +341,15 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
     var argsEnv = Environment.GetEnvironmentVariable("REMOTE_AGENT_ARGS");
     var yolo = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("REMOTE_AGENT_YOLO"));
     var scoped = AgentOs.RemoteAgent.ScopedAutonomy.Grants(request.Autonomy, Environment.GetEnvironmentVariable("REMOTE_AGENT_AUTONOMY"));
+    // Test data this computer offers (REMOTE_AGENT_DATA): readable by the run, env vars of it, named — never pathed — in the
+    // prompt.
+    var data = scoped ? AgentOs.RemoteAgent.TestData.Parse(Environment.GetEnvironmentVariable("REMOTE_AGENT_DATA")) : [];
     // REMOTE_AGENT_ARGS overrides everything; otherwise the profile's flags + (when opted in) its auto flags
     // (YOLO) or the scoped allowlist.
     var args = argsEnv is not null
         ? argsEnv.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         : yolo ? [.. profile.DefaultArgs, .. profile.AutoArgs]
-        : scoped ? [.. profile.DefaultArgs, .. AgentOs.RemoteAgent.ScopedAutonomy.ArgsFor(cmd)]
+        : scoped ? [.. profile.DefaultArgs, .. AgentOs.RemoteAgent.ScopedAutonomy.ArgsFor(cmd, data)]
         : profile.DefaultArgs;
     // The model the agent's profile picked (Settings → Agent profiles) — `--model` for claude, `-m` for codex (CliModel.cs).
     var modelFlags = AgentOs.RemoteAgent.CliModel.Flags(cmd, request.Model, args,
@@ -396,8 +399,6 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
     string? parkSession = null;
     var parkContextFull = false;
 
-    // Test data this computer offers (REMOTE_AGENT_DATA): env vars of the run, named — never pathed — in the prompt.
-    var data = scoped ? AgentOs.RemoteAgent.TestData.Parse(Environment.GetEnvironmentVariable("REMOTE_AGENT_DATA")) : [];
     var prompt = (string.IsNullOrEmpty(request.SystemPrompt)
         ? request.UserPrompt
         : request.SystemPrompt + "\n\n" + request.UserPrompt) + AgentOs.RemoteAgent.TestData.PromptNote(data);

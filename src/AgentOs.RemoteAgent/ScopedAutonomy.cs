@@ -29,8 +29,9 @@ internal static class ScopedAutonomy
     /// <summary>Shell commands claude may run without asking. File tools are deliberately NOT listed: a bare
     /// <c>Write</c>/<c>Edit</c>/<c>Read</c> allow rule applies to ANY path (a smoke run wrote a file into the home
     /// directory), whereas <c>--permission-mode acceptEdits</c> auto-approves edits inside the working directory only
-    /// and reads there need no approval — anything outside needs one nobody can give, so it is denied. Reads outside
-    /// it are NOT gated by the mode, hence the credential-store deny rules below, and no generic file-reading shell
+    /// and reads there need no approval — anything outside needs one nobody can give, so it is denied. Older claude
+    /// versions let reads outside it through, hence the credential-store deny rules below; newer ones refuse them, so the
+    /// test data gets its own read rules (<see cref="TestData.ReadRules"/>). No generic file-reading shell
     /// commands (cat/grep/find) or ad-hoc interpreters (node -e, npx) here: the Read/Grep/Glob tools cover the repo.
     /// The build tools themselves (dotnet, npm) run the repository's own code — this scopes the agent, it is not a
     /// sandbox for the repository.</summary>
@@ -106,7 +107,9 @@ internal static class ScopedAutonomy
 
     /// <summary>The flags appended to the profile's defaults: claude gets an explicit allow/deny list, codex
     /// its own workspace-write sandbox (it already confines writes to the working directory).</summary>
-    internal static string[] ArgsFor(string command)
+    /// <param name="command">The CLI command or path.</param>
+    /// <param name="data">The test data this run may read (claude needs a read rule for each; codex reads anywhere).</param>
+    internal static string[] ArgsFor(string command, IReadOnlyList<(string Name, string Path)>? data = null)
     {
         // Either separator: a Windows path must resolve the same on any OS (Path only splits on '/' off Windows).
         var name = Path.GetFileNameWithoutExtension(command[(command.LastIndexOfAny(['/', '\\']) + 1)..]);
@@ -119,7 +122,7 @@ internal static class ScopedAutonomy
         return
         [
             "--permission-mode", "acceptEdits",
-            "--allowedTools", .. WithPowerShell(ClaudeAllowed),
+            "--allowedTools", .. WithPowerShell(ClaudeAllowed), .. TestData.ReadRules(data ?? []),
             "--disallowedTools", .. WithPowerShell(ClaudeDenied),
         ];
     }
@@ -177,8 +180,9 @@ internal static class ScopedAutonomy
 /// <summary>
 /// Test data on this computer the agents may read (a corpus, fixtures too big or too private for the repo):
 /// <c>REMOTE_AGENT_DATA="CHESS_LIBRARY_PATH=D:\Chess;OTHER=/data/x"</c>. Each entry becomes an environment variable of
-/// the CLI run, and the agent is told the names (never the paths). Reading outside the run directory needs no approval
-/// in claude; editing there does, which nobody can give — so the data is read-only to the agent.
+/// the CLI run, and the agent is told the names (never the paths). Each also gets a claude read rule
+/// (<see cref="ReadRules"/>); editing outside the run directory needs an approval nobody can give — so the data is
+/// read-only to the agent.
 /// </summary>
 internal static class TestData
 {
@@ -203,6 +207,30 @@ internal static class TestData
         }
         return result;
     }
+
+    /// <summary>
+    /// The claude permission rules that let a run open its test data with Read / Grep / Glob: <c>Read(//d/Chess/**)</c> for
+    /// a folder (<c>//</c> = an absolute path, a Windows drive as its first segment), the exact path for a file. Without
+    /// them newer claude versions refuse every read outside the run directory (live run on VNChess #196: the scans it had
+    /// to transcribe). Read rules only — never <c>--add-dir</c>, which acceptEdits would make writable. No rule for a whole
+    /// drive or file system, nor for a path with characters a rule reads as a pattern or a separator.
+    /// </summary>
+    internal static string[] ReadRules(IReadOnlyList<(string Name, string Path)> data) =>
+        [.. data.Select(d => ReadRule(d.Path, Directory.Exists(d.Path))).OfType<string>().Distinct(StringComparer.Ordinal)];
+
+    /// <summary>The read rule for one path, or null when it can't be expressed safely.</summary>
+    internal static string? ReadRule(string path, bool isFolder)
+    {
+        var parts = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Any(p => p is "." or "..")) { return null; }
+        // "D:" → "d", the way claude writes a Windows drive in a rule.
+        var drive = parts.Length > 0 && parts[0].Length == 2 && parts[0][1] == ':' && char.IsAsciiLetter(parts[0][0]);
+        if (drive) { parts[0] = parts[0][..1].ToLowerInvariant(); }
+        if (parts.Length < (drive ? 2 : 1) || parts.Any(p => p.AsSpan().ContainsAny(NotInARule))) { return null; }
+        return "Read(//" + string.Join('/', parts) + (isFolder ? "/**)" : ")");
+    }
+
+    private static readonly System.Buffers.SearchValues<char> NotInARule = System.Buffers.SearchValues.Create("*?[]{}()!,:\"");
 
     /// <summary>The sentence added to the agent's instructions (names only).</summary>
     internal static string PromptNote(IReadOnlyList<(string Name, string Path)> data) => data.Count == 0
