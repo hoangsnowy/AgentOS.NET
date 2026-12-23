@@ -91,6 +91,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Fixed
 
+- **Prices for Claude Opus 5.6, Sonnet 5.6 and Fable 5.2.** They were missing from the price table, so a run on them
+  was costed at the unknown-model rate ($15 / $75), almost four times the real price of Opus 5.6.
 - Autopilot: a failed fix round keeps its pull request; a task out of fix rounds is blocked once; the retry
   budget survives restarts; a fresh attempt never reuses a branch an interrupted one left behind.
 - Board agent runs never fall back to the offline demo in place of the real model; offline canned output is

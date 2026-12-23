@@ -1,5 +1,5 @@
 // Compute cost by model + tokens. Built-in price table — list prices from the official Anthropic and OpenAI
-// pricing pages (USD per 1M tokens, snapshot 2026-10-17); becomes UI-editable in Phase C (C.4) — this table
+// pricing pages (USD per 1M tokens, snapshot 2026-10-17, Claude 2026-12-23); becomes UI-editable in Phase C (C.4) — this table
 // stays the seeded default.
 
 using System;
@@ -46,19 +46,22 @@ public static class CostCalculator
     private const int OpenAiLongPrompt = 272_000;
     private const int GrokLongPrompt = 200_000;
 
-    // Anthropic: cache reads 0.1× input unless stated (0.025× Fable 5.1, 0.05× Opus 5.5 / Sonnet 5.5); 5-minute
-    // cache writes 1.25× input. OpenAI: published cached-input rate; no cache-write surcharge (write = input).
+    // Anthropic: cache reads 0.1× input unless stated (0.025× Fable 5.1 / 5.2, 0.05× Opus and
+    // Sonnet 5.5 / 5.6); 5-minute cache writes 1.25× input. OpenAI: published cached-input rate; no cache-write surcharge (write = input).
     private static readonly ModelPricing[] Table =
     [
         // ── Anthropic — current ──
-        A("claude-fable-5-1",  10.00m, 50.00m, cacheRead: 0.25m),
-        A("claude-opus-5-5",    4.00m, 20.00m, cacheRead: 0.20m),
-        A("claude-sonnet-5-5",  2.00m, 10.00m, cacheRead: 0.10m),
+        A("claude-fable-5-2",   8.00m, 40.00m, cacheRead: 0.20m),
+        A("claude-opus-5-6",    4.00m, 20.00m, cacheRead: 0.20m),
+        A("claude-sonnet-5-6",  2.00m, 10.00m, cacheRead: 0.10m),
         A("claude-haiku-5-5",   0.10m,  0.50m) with
         {
             Long = new LongTier(AnthropicLongPrompt, 0.50m, 2.50m, CacheReadPerMillion: 0.05m, CacheWritePerMillion: 0.625m),
         },
         // ── Anthropic — legacy, still served ──
+        A("claude-fable-5-1",  10.00m, 50.00m, cacheRead: 0.25m),
+        A("claude-opus-5-5",    4.00m, 20.00m, cacheRead: 0.20m),
+        A("claude-sonnet-5-5",  2.00m, 10.00m, cacheRead: 0.10m),
         A("claude-fable-5",    10.00m, 50.00m),
         A("claude-opus-5",      5.00m, 25.00m),
         A("claude-opus-4-8",    5.00m, 25.00m),
