@@ -18,6 +18,9 @@ public class CostCalculatorTests
 
     [Theory]
     // model, $/1M in, $/1M out → 1M in + 1M out
+    [InlineData("claude-fable-5-2", 48.00)]
+    [InlineData("claude-opus-5-6", 24.00)]
+    [InlineData("claude-sonnet-5-6", 12.00)]
     [InlineData("claude-fable-5-1", 60.00)]
     [InlineData("claude-opus-5-5", 24.00)]
     [InlineData("claude-opus-5", 30.00)]
@@ -79,6 +82,9 @@ public class CostCalculatorTests
     }
 
     [Theory]
+    [InlineData("claude-fable-5-2", 0.20)]   // explicit 0.025× rate
+    [InlineData("claude-opus-5-6", 0.20)]    // explicit 0.05× rate
+    [InlineData("claude-sonnet-5-6", 0.10)]  // explicit 0.05× rate
     [InlineData("claude-fable-5-1", 0.25)]   // explicit 0.025× rate
     [InlineData("claude-opus-5-5", 0.20)]    // explicit 0.05× rate
     [InlineData("claude-sonnet-5-5", 0.10)]  // explicit 0.05× rate
