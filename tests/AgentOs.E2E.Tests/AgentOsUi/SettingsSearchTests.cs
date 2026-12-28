@@ -78,7 +78,7 @@ public sealed class SettingsSearchTests : IClassFixture<AgentOsPageFixture>
 
         await _fx.Page.Locator(".tb-activities").ClickAsync();
         // Unpinned apps (dev-auth is an admin) used to be reachable only by typing their name.
-        foreach (var title in new[] { "Audit log", "API tokens", "Prompts", "Insights" })
+        foreach (var title in new[] { "Activity log", "API tokens", "Prompts", "Insights" })
         {
             await Assertions.Expect(_fx.Page.Locator(".ko-tile", new() { HasTextString = title }).First).ToBeVisibleAsync();
         }

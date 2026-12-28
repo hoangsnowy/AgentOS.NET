@@ -175,13 +175,13 @@ else if (_tab == Tab.Boards)
                     <Field Label="Area path">
                         <input @bind="_trArea" placeholder="Shop\Checkout (optional)" />
                     </Field>
-                    <Field Label="Iteration path">
+                    <Field Label="Iteration path" ExtraClass="wide">
                         <input @bind="_trIteration" placeholder="Shop\Sprint 12 or @@CurrentIteration (optional)" />
                     </Field>
-                    <Field Label="States">
+                    <Field Label="States" ExtraClass="wide">
                         <input @bind="_trStates" placeholder="New, Active (optional, comma separated)" />
                     </Field>
-                    <Field Label="Tags">
+                    <Field Label="Tags" ExtraClass="wide">
                         <input @bind="_trTags" placeholder="ai:ready (optional, comma separated)" />
                     </Field>
                     <Field Label="State when work starts">
@@ -190,7 +190,7 @@ else if (_tab == Tab.Boards)
                     <Field Label="State when merged">
                         <input @bind="_trDone" placeholder="Closed" />
                     </Field>
-                    <Field Label="Boards PAT">
+                    <Field Label="Boards PAT" ExtraClass="wide">
                         <input type="password" @bind="_trToken" autocomplete="off" placeholder="Work Items (Read & write) — blank = the code PAT" />
                     </Field>
                 </div>
@@ -205,7 +205,7 @@ else if (_tab == Tab.Boards)
                     <Field Label="Project key">
                         <input @bind="_trProject" placeholder="SHOP" />
                     </Field>
-                    <Field Label="JQL (optional)">
+                    <Field Label="JQL (optional)" ExtraClass="wide">
                         <input @bind="_trJql" placeholder="@JqlPlaceholder" />
                     </Field>
                     <Field Label="Transition when work starts">
@@ -291,7 +291,7 @@ else if (_tab == Tab.Boards)
                                 }
                                 else
                                 {
-                                    <span class="muted" style="font-size:12px">ADO — soon</span>
+                                    <span class="muted nowrap">Repositories only</span>
                                 }
                             </td>
                         </tr>

@@ -362,8 +362,6 @@ button.ghost {
 }
 button.ghost:hover { background: linear-gradient(180deg, var(--bg-3), var(--bg-sunk)); border-color: var(--line-strong); }
 
-.toggle { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--txt-dim); margin-bottom: 14px; }
-
 /* Timeline */
 .timeline { display: flex; flex-direction: column; gap: 0; }
 .stage {
@@ -803,7 +801,8 @@ select {
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover td { background: var(--bg-3); }
 .data-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
-.data-table th.num { text-align: right; }
+.data-table th.num, .data-table th.actions { text-align: right; }
+.nowrap { white-space: nowrap; }
 .data-table td.actions { text-align: right; white-space: nowrap; }
 .data-table .row-actions { display: inline-flex; gap: var(--space-1); justify-content: flex-end; }
 .data-table code { font-family: var(--mono); background: var(--bg-3); padding: 1px 6px; border-radius: var(--r-2); font-size: 12px; }
@@ -816,6 +815,9 @@ select {
 /* Constrained form — Fields in a responsive grid, capped so inputs never span the whole window. */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-2) var(--space-3); align-items: end; max-width: 720px; }
 .form-grid .field { margin-bottom: 0; }
+/* A field whose example needs the room (a path, a query, a list): two columns where there are two. */
+.form-grid .field.wide { grid-column: span 2; }
+@media (max-width: 560px) { .form-grid .field.wide { grid-column: auto; } }
 .form-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 
 /* One-time credential / URL readout (pairing token, invite URL). */
@@ -2282,8 +2284,9 @@ input[type=range] { accent-color: var(--accent); }
 /* Platform settings — one-line explanation above a settings group. */
 .platform-hint { margin: 0 0 var(--space-2); font-size: 12px; }
 
-/* Audit log (Settings → Audit log) — filter chips + an append-only event table. Tokens only. */
-.audit-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+/* Activity log (Settings → Activity log) — filter chips + an append-only event table. Tokens only. */
+.audit-actions { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+@media (max-width: 760px) { .page-head:has(> .audit-actions) { flex-wrap: wrap; } .audit-actions { flex-wrap: wrap; flex-shrink: 1; } }
 .audit-actions a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
 .audit-filters { display: flex; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-3); }
 .audit-filter { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2); color: var(--txt-soft); font-size: 12px; cursor: pointer; }

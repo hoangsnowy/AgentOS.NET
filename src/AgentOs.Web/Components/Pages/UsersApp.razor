@@ -60,6 +60,8 @@ else
     else
     {
         <Panel Title="Members">
+            @* RBAC v2: a personal token carries the role it was made with, so a new role ends it. Said before the change… *@
+            <p class="prefs-hint" id="role-change-note">Changing a role revokes that member's personal API tokens: they carry the old role.</p>
             <table class="data-table">
                 <thead>
                     <tr>
@@ -78,7 +80,7 @@ else
                             <td>@m.Username @(isSelf ? "(you)" : "")</td>
                             <td>@(m.Email ?? "—")</td>
                             <td>
-                                <select class="prefs-select" disabled="@(_busyId == m.Id || isSelf)" aria-label="@($"Role of {m.Username}")"
+                                <select class="prefs-select" disabled="@(_busyId == m.Id || isSelf)" aria-label="@($"Role of {m.Username}")" aria-describedby="role-change-note"
                                         value="@PrimaryRole(m)" @onchange="@(e => ChangeRole(m, e))">
                                     @if (PrimaryRole(m) == UserRoles.LegacyMember)
                                     {
@@ -547,17 +549,27 @@ else
                 await scope.ServiceProvider.GetRequiredService<IAuditLog>().WriteAsync(new AuditEntry(Guid.NewGuid(), _tenantId, _myUserId,
                     AuditActions.MemberRoleChanged, $"user={m.Id},roles={string.Join('+', roles)}", null, null, DateTimeOffset.UtcNow));
                 // RBAC v2 × E1.3: personal API tokens carry the role from their creation — a role change revokes them.
+                var revoked = 0;
                 if (scope.ServiceProvider.GetService<AgentOs.Modules.Tenants.ApiTokens.IApiTokenService>() is { } apiTokens)
                 {
-                    await apiTokens.RevokeForOwnerAsync(_tenantId, m.Id, _myUserId ?? "admin",
+                    revoked = await apiTokens.RevokeForOwnerAsync(_tenantId, m.Id, _myUserId ?? "admin",
                         AgentOs.Modules.Tenants.ApiTokens.ApiTokenRevokeReasons.OwnerRolesChanged);
                 }
-                Toasts.Show("Users", $"{m.Username} is now {UserRoles.Label(role)}.", ToastKind.Ok);
+                Toasts.Show("Users", RoleChanged(m.Username, role, revoked), ToastKind.Ok);
                 await LoadMembersAsync();
             },
             ex => Toasts.Show("Users", $"Role change failed: {ex.Message}", ToastKind.Err));
         _busyId = null;
     }
+
+    // …and after it, with what it cost.
+    internal static string RoleChanged(string username, string role, int revokedTokens) =>
+        $"{username} is now {UserRoles.Label(role)}." + (revokedTokens switch
+        {
+            0 => string.Empty,
+            1 => " Their personal API token was revoked.",
+            _ => $" Their {revokedTokens.ToString(System.Globalization.CultureInfo.InvariantCulture)} personal API tokens were revoked.",
+        });
 
     private async Task ResetPassword(KeycloakUser m)
     {
