@@ -63,6 +63,7 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
     private static readonly Guid InvitationId = Guid.Parse("0f0e0d0c-0b0a-4909-8807-060504030201");
     private static readonly Guid OpenBoard = Guid.Parse("00000000-0000-0000-0000-0000000000a1");
     private static readonly Guid RestrictedBoard = Guid.Parse("00000000-0000-0000-0000-0000000000b2");
+    private static readonly Guid AnotherTenantsBoard = Guid.Parse("00000000-0000-0000-0000-0000000000c3");
 
     private static readonly string[] ViewerOnly = ["viewer"];
 
@@ -103,12 +104,17 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         ]);
         boards.GetAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(ci => new WorkspaceEntity { Id = ci.Arg<Guid>(), TenantId = Tenant, Name = "board" });
+        // Tenant-explicit, as the real repository: only this tenant's own boards are found.
+        boards.GetForTenantAsync(Arg.Any<string>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(ci =>
+            ci.ArgAt<string>(0) == Tenant && ci.ArgAt<Guid>(1) is var id && (id == OpenBoard || id == RestrictedBoard)
+                ? new WorkspaceEntity { Id = id, TenantId = Tenant, Name = "board" }
+                : null);
         builder.Services.AddSingleton(boards);
         builder.Services.AddSingleton(Substitute.For<IWorkspaceConnector>());
         builder.Services.AddSingleton(Substitute.For<IAppConfigStore>());
         builder.Services.AddSingleton(Substitute.For<ISourceProviderResolver>());
         builder.Services.AddSingleton<IWorkspaceHostPolicy, AllowAllHosts>();
-        builder.Services.AddSingleton<IWorkspaceAccess>(new WorkspaceAccess(_memberships));
+        builder.Services.AddSingleton<IWorkspaceAccess>(new WorkspaceAccess(_memberships, boards));
         // Sessions
         builder.Services.AddSingleton(_sessions);
         builder.Services.AddSingleton(Substitute.For<IRunnerRepository>());
@@ -323,6 +329,26 @@ public sealed class EndpointAuthorizationByRoleTests : IAsyncLifetime
         // A tenant developer who is not on the restricted board may not start work there.
         (await SendAsync("developer", HttpMethod.Post, "/sessions", body, user: "u-other")).ShouldBe(HttpStatusCode.Forbidden);
     }
+
+    // Found with two real tenants (2026-12-06): tenant A created a session pointing at tenant B's board. Nobody restricted
+    // that board in A, so it read as an open one.
+    [Theory]
+    [InlineData("developer")]
+    [InlineData("admin")]
+    public async Task CreateSession_OnABoardTheTenantDoesNotHave_IsNotFound_AndStoresNothing(string role)
+    {
+        var body = new { workspaceId = AnotherTenantsBoard, title = "t" };
+
+        (await SendAsync(role, HttpMethod.Post, "/sessions", body, user: "u-dev")).ShouldBe(HttpStatusCode.NotFound);
+
+        await _sessions.DidNotReceiveWithAnyArgs().AddAsync(default!, default);
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("DELETE")]
+    public async Task BoardRoutes_ForABoardTheTenantDoesNotHave_AreNotFound(string method)
+        => (await SendAsync("admin", new HttpMethod(method), $"/workspaces/{AnotherTenantsBoard}")).ShouldBe(HttpStatusCode.NotFound);
 
     [Fact]
     public async Task BoardMembership_ForAnotherTenant_IsForbidden()

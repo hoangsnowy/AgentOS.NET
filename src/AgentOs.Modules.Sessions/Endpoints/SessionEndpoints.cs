@@ -94,11 +94,14 @@ internal static class SessionEndpoints
         {
             return Results.ValidationProblem(errors);
         }
-        // RBAC v2: the caller must be allowed to run agents ON THIS BOARD (a restricted board's membership decides).
-        if (access is not null
-            && !(await access.ForUserAsync(tenant.TenantId, user, ct).ConfigureAwait(false)).Can(request.WorkspaceId, Permission.RunAgents))
+        if (access is not null)
         {
-            return Results.Forbid();
+            // The board must be the caller's tenant's own: a session must never point at another tenant's board, even though
+            // row-level security would hide its rows.
+            if (!await access.ExistsAsync(tenant.TenantId, request.WorkspaceId, ct).ConfigureAwait(false)) { return Results.NotFound(); }
+            // RBAC v2: the caller must be allowed to run agents ON THIS BOARD (a restricted board's membership decides).
+            var map = await access.ForUserAsync(tenant.TenantId, user, ct).ConfigureAwait(false);
+            if (!map.Can(request.WorkspaceId, Permission.RunAgents)) { return Results.Forbid(); }
         }
 
         var entity = new RemoteSessionEntity

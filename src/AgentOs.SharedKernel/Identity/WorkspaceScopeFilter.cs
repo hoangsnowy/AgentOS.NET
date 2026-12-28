@@ -1,6 +1,6 @@
 // RBAC v2 (E1.2) — endpoint filter for routes that carry a board id: the tenant-scope policy already passed, this
-// re-checks the permission ON THAT BOARD (a restricted board's memberships decide). Reads → 404 when the caller
-// can't see the board (it doesn't exist for them); writes → 403.
+// re-checks the permission ON THAT BOARD (a restricted board's memberships decide). 404 when the caller
+// can't see the board or their tenant has no such board (it doesn't exist for them); a write without the permission → 403.
 
 using System;
 using System.Threading.Tasks;
@@ -37,7 +37,8 @@ public static class WorkspaceScopeFilter
                 return await next(ctx).ConfigureAwait(false);
             }
             var map = await access.ForUserAsync(tenant.TenantId, http.User, http.RequestAborted).ConfigureAwait(false);
-            if (!map.CanSee(boardId))
+            // Another tenant's board, or a made-up id, isn't restricted here: it must exist in the caller's tenant too.
+            if (!map.CanSee(boardId) || !await access.ExistsAsync(tenant.TenantId, boardId, http.RequestAborted).ConfigureAwait(false))
             {
                 return Results.NotFound();
             }

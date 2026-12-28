@@ -76,6 +76,11 @@ public interface IWorkspaceAccess
 {
     /// <summary>The user's access to every board of the tenant (one read).</summary>
     Task<WorkspaceAccessMap> ForUserAsync(string tenantId, IEnumerable<string> roles, string? userId, CancellationToken ct = default);
+
+    /// <summary>True when the board exists in the tenant. The map can't tell: it knows only the boards somebody restricted, so an
+    /// id it has never seen — a made-up one, or another tenant's — reads as an open board. Ask this before trusting an id a
+    /// client sent.</summary>
+    Task<bool> ExistsAsync(string tenantId, Guid workspaceId, CancellationToken ct = default);
 }
 
 /// <summary>Convenience overloads over a signed-in principal.</summary>

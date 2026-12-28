@@ -121,6 +121,9 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Security
 
+- **A board id from a client must be the tenant's own.** Creating a session, and every route with a board id in its path,
+  now answers 404 for another tenant's board; before, such an id read as a board nobody had restricted. No data of the
+  other tenant was ever returned (row-level security hides its rows).
 - Postgres row-level security on every tenant table ([ADR-0012](docs/adr/0012-postgres-row-level-security.md)).
 - DataProtection key ring wrapped with Azure Key Vault or a certificate.
 - Governance evidence is never dropped silently; a Human checkpoint with no operator fails closed.
