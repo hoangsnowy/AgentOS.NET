@@ -35,7 +35,11 @@ internal sealed class RunContinuation
 
     /// <summary>A kept run: its folder, the CLI session it ran in (null when the CLI reported none) and whether it
     /// stopped because its context was full (resuming that conversation would fail the same way).</summary>
-    internal sealed record Parked(string Folder, string? SessionId, bool ContextFull, DateTimeOffset At);
+    internal sealed record Parked(string Folder, string? SessionId, bool ContextFull, DateTimeOffset At)
+    {
+        /// <summary>What the run used, per model: a resumed session counts on from here (<see cref="CliModelUsage.Since"/>).</summary>
+        public IReadOnlyList<CliModelTokens> Used { get; init; } = [];
+    }
 
     private readonly ConcurrentDictionary<string, Parked> _runs = new(StringComparer.Ordinal);
 
@@ -72,14 +76,15 @@ internal sealed class RunContinuation
 
     /// <summary>Keep a run's folder for its follow-up. A session id that isn't a plain id is dropped (it becomes a
     /// command-line argument).</summary>
-    internal void Park(string requestId, string folder, string? sessionId, bool contextFull, DateTimeOffset now)
+    internal void Park(string requestId, string folder, string? sessionId, bool contextFull, DateTimeOffset now,
+        IReadOnlyList<CliModelTokens>? used = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         var session = sessionId is { Length: > 0 and <= 64 } s && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') && s[0] != '-'
             ? s
             : null;
-        _runs[requestId] = new Parked(folder, session, contextFull, now);
+        _runs[requestId] = new Parked(folder, session, contextFull, now) { Used = used ?? [] };
     }
 
     /// <summary>The kept run a follow-up continues — handed out once — or null (never kept, expired, its folder gone). An

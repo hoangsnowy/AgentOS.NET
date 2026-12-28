@@ -63,6 +63,7 @@ internal sealed class PipelineDbContext : DbContext
             e.Property(x => x.AgentName).HasMaxLength(64).IsRequired();
             e.Property(x => x.Model).HasMaxLength(128).IsRequired();
             e.Property(x => x.Provider).HasMaxLength(64).IsRequired();
+            e.Property(x => x.ModelUsage).HasColumnType("jsonb");
             e.Property(x => x.CostUsd).HasPrecision(18, 6);
             e.HasIndex(x => x.RunId);
             // Composite supports the cost summary's TenantId filter + TimestampUtc range/group (and the

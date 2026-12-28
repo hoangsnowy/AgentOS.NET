@@ -22,6 +22,10 @@ internal sealed class RunMetricEntity
 
     public string Provider { get; set; } = string.Empty;
 
+    /// <summary>The split per model (a JSON array of <see cref="AgentOs.Domain.Llm.ModelUsage"/>) of a call that ran on more
+    /// than one; null when <see cref="Model"/> did it all. The token columns cover every model.</summary>
+    public string? ModelUsage { get; set; }
+
     public int TokensIn { get; set; }
 
     public int TokensOut { get; set; }

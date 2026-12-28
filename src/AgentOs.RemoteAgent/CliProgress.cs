@@ -43,6 +43,9 @@ internal static class CliProgress
     internal sealed record Event(string? Step, Result? Final, IReadOnlyList<ToolUse> ToolUses, IReadOnlyList<ToolOutcome> Outcomes)
     {
         internal static readonly Event None = new(null, null, [], []);
+
+        /// <summary>The model that wrote this message in the run's own conversation (<see cref="CliModelUsage.MainModel"/>).</summary>
+        public string? Model { get; init; }
     }
 
     /// <summary>The final event of a stream-json run. <paramref name="PermissionDenials"/> lists the tool calls the CLI's
@@ -55,9 +58,12 @@ internal static class CliProgress
         /// <summary>The CLI session the run ran in — what <c>claude -p --resume</c> continues; null when not reported.</summary>
         public string? SessionId { get; init; }
 
-        /// <summary>The run's real token usage, normalised so cache reads/writes are a subset of the input (Claude's
+        /// <summary>The closing event's <c>modelUsage</c>: what each model used, helper agents included.</summary>
+        public JsonElement? ModelUsage { get; init; }
+
+        /// <summary>The last turn's token usage (<see cref="CliModelUsage"/> has the whole run's), normalised so cache reads/writes are a subset of the input (Claude's
         /// usage reports input_tokens WITHOUT them). Null when the CLI reported none.</summary>
-        public (int Input, int Output, int CacheRead, int CacheWrite)? Tokens()
+        public (int Input, int Output, int CacheRead, int CacheWrite, int Reasoning)? Tokens()
         {
             if (Usage is not { } u) { return null; }
             int Get(string name) => u.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : 0;
@@ -65,7 +71,9 @@ internal static class CliProgress
             var read = Get("cache_read_input_tokens");
             var write = Get("cache_creation_input_tokens");
             var output = Get("output_tokens");
-            return fresh + read + write + output == 0 ? null : (fresh + read + write, output, read, write);
+            var reasoning = u.TryGetProperty("output_tokens_details", out var d) && d.ValueKind == JsonValueKind.Object
+                && d.TryGetProperty("thinking_tokens", out var th) && th.ValueKind == JsonValueKind.Number && th.TryGetInt32(out var t) ? t : 0;
+            return fresh + read + write + output == 0 ? null : (fresh + read + write, output, read, write, reasoning);
         }
     }
 
@@ -146,6 +154,7 @@ internal static class CliProgress
                 {
                     Subtype = root.TryGetProperty("subtype", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null,
                     SessionId = root.TryGetProperty("session_id", out var sid) && sid.ValueKind == JsonValueKind.String ? sid.GetString() : null,
+                    ModelUsage = root.TryGetProperty("modelUsage", out var mu) && mu.ValueKind == JsonValueKind.Object ? mu.Clone() : null,
                 }, [], []);
             }
             if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
@@ -171,7 +180,7 @@ internal static class CliProgress
                         uses.Add(new ToolUse(useId, tool, Summarize(tool, input)));
                     }
                 }
-                return new Event(step, null, uses, []);
+                return new Event(step, null, uses, []) { Model = CliModelUsage.MainModel(root) };
             }
             if (type == "user")
             {

@@ -29,6 +29,12 @@ public sealed class InsightsByRoleTests
         rows["Coding"].CostUsd.ShouldBe(0.01m);
     }
 
+    [Theory]
+    [InlineData("claude-opus-5-6", "claude-opus-5-6")]
+    [InlineData("computer-default", "Model not recorded")]
+    [InlineData("", "Model not recorded")]
+    public void ModelLabel_NeverShowsAnInternalName(string stored, string shown) => InsightsApp.ModelLabel(stored).ShouldBe(shown);
+
     [Fact]
     public void LatencyByRole_IsCallWeighted()
     {

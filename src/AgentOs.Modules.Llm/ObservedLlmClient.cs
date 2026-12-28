@@ -23,7 +23,8 @@ internal sealed class ObservedLlmClient(ILlmClient inner, LlmCallScope scope) : 
             var r = await inner.SendAsync(request, cancellationToken).ConfigureAwait(false);
             scope.Add(new LlmCallRecord(request.AgentRole, r.Model, r.Provider, r.InputTokens, r.OutputTokens,
                 r.CacheReadTokens, r.CacheWriteTokens, r.ReasoningTokens, r.CostUsd,
-                r.Latency > TimeSpan.Zero ? r.Latency : watch.Elapsed, true, null, DateTimeOffset.UtcNow) { Purpose = request.Purpose });
+                r.Latency > TimeSpan.Zero ? r.Latency : watch.Elapsed, true, null, DateTimeOffset.UtcNow)
+            { Purpose = request.Purpose, Models = r.Models });
             return r;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

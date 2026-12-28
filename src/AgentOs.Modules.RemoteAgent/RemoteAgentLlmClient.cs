@@ -3,7 +3,9 @@
 // cost. Registered as keyed ILlmClient "RemoteAgent" so LlmClientFactory resolves it by name.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain.Llm;
@@ -33,8 +35,8 @@ public sealed class RemoteAgentLlmClient : ILlmClient
     /// <inheritdoc />
     public string Provider => "RemoteAgent";
 
-    /// <summary>The model a response reports when the request chose none and the member's CLI ran its own default
-    /// (metrics then show this name rather than an empty model).</summary>
+    /// <summary>The model a response reports when the request chose none and the runner didn't say which one the member's
+    /// CLI ran (metrics then show this name rather than an empty model).</summary>
     public const string ComputerDefaultModel = "computer-default";
 
     public RemoteAgentLlmClient(IRemoteAgentBroker broker, IServiceProvider services, ILogger<RemoteAgentLlmClient> logger)
@@ -175,12 +177,19 @@ public sealed class RemoteAgentLlmClient : ILlmClient
         var real = result.InputTokens is not null && result.OutputTokens is not null;
         var inTok = real ? result.InputTokens!.Value : EstimateTokens(request.SystemPrompt) + EstimateTokens(request.UserPrompt);
         var outTok = real ? result.OutputTokens!.Value : EstimateTokens(result.Content);
-        LlmTelemetry.RecordSuccess(activity, genAiSystem, request.Model, request.Model, inTok, outTok, 0m, stopwatch.Elapsed.TotalSeconds,
-            agent: request.AgentRole);
-        _logger.LogInformation("[RemoteAgent] request {Id} handled by a remote agent ({Count} connected); {In}->{Out} tokens ({Kind}), 0 API cost.",
-            id, _broker.AgentCount, inTok, outTok, real ? "reported by the CLI" : "estimated");
+        var (cacheRead, cacheWrite, reasoning) = real ? (result.CacheReadTokens ?? 0, result.CacheWriteTokens ?? 0, result.ReasoningTokens ?? 0) : (0, 0, 0);
+        // The model that really ran: the CLI's own word, else the one asked for.
+        var models = RunnerModels.Clean(result.Models);
+        var ranOn = models.Count > 0 ? models[0].Model
+            : string.IsNullOrWhiteSpace(request.Model) ? ComputerDefaultModel : request.Model;
+        LlmTelemetry.RecordSuccess(activity, genAiSystem, request.Model, ranOn, inTok, outTok, 0m, stopwatch.Elapsed.TotalSeconds,
+            cacheRead, cacheWrite, reasoning, request.AgentRole);
+        _logger.LogInformation("[RemoteAgent] request {Id} handled by a remote agent ({Count} connected) on {Model}; {In}->{Out} tokens ({Kind}), 0 API cost.",
+            id, _broker.AgentCount, ranOn, inTok, outTok, real ? "reported by the CLI" : "estimated");
 
         var stored = uploads is null || sentBack.Count == 0 ? [] : await StoreUploadsAsync(target.TenantId, uploads, sentBack, id).ConfigureAwait(false);
+
+        if (real && models.Count > 0) { PublishModels(target.TenantId, amb?.SessionId, models, inTok, outTok); }
 
         return new LlmResponse(
             Content: result.Content,
@@ -188,11 +197,13 @@ public sealed class RemoteAgentLlmClient : ILlmClient
             OutputTokens: outTok,
             CostUsd: 0m,
             Latency: stopwatch.Elapsed,
-            Model: string.IsNullOrWhiteSpace(request.Model) ? ComputerDefaultModel : request.Model,
+            Model: ranOn,
             Provider: Provider)
         {
-            CacheReadTokens = real ? result.CacheReadTokens ?? 0 : 0,
-            CacheWriteTokens = real ? result.CacheWriteTokens ?? 0 : 0,
+            CacheReadTokens = cacheRead,
+            CacheWriteTokens = cacheWrite,
+            ReasoningTokens = reasoning,
+            Models = models.Count > 1 ? models : [],
             Uploaded = stored,
             // A run with hands may be continued (its reply asked for again): the runner keeps the folder of a run whose
             // reply looked unfinished for a short while, keyed by this request id. Answer-only runs keep nothing.
@@ -245,6 +256,17 @@ public sealed class RemoteAgentLlmClient : ILlmClient
         var refused = totals.Denials == 0 ? string.Empty : $" ({totals.Denials} refused by its permissions)";
         feed.Publish(new AgentOs.Domain.Sessions.SessionRunEvent(tenantId, id, AgentOs.Domain.Sessions.SessionRunEventKind.Step,
             $"The agent used {totals.ToolCalls} tool call(s) on the computer{refused} — each one is in Settings › Activity log › Tool calls.",
+            DateTimeOffset.UtcNow));
+    }
+
+    // One more line on the task's feed: the model that did the work and what it took. The member's own CLI decides the
+    // model when the agent's profile picks none.
+    private void PublishModels(string tenantId, Guid? sessionId, IReadOnlyList<ModelUsage> models, int input, int output)
+    {
+        if (sessionId is not { } id || _services.GetService<AgentOs.Domain.Sessions.ISessionRunFeed>() is not { } feed) { return; }
+        var helpers = models.Count == 1 ? string.Empty : $", with help from {string.Join(", ", models.Skip(1).Select(m => m.Model))}";
+        feed.Publish(new AgentOs.Domain.Sessions.SessionRunEvent(tenantId, id, AgentOs.Domain.Sessions.SessionRunEventKind.Step,
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Ran on {models[0].Model}{helpers} — {input:N0} tokens in, {output:N0} out."),
             DateTimeOffset.UtcNow));
     }
 

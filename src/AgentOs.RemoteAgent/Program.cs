@@ -398,6 +398,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
     var park = false;
     string? parkSession = null;
     var parkContextFull = false;
+    IReadOnlyList<AgentOs.RemoteAgent.CliModelTokens>? parkUsed = null;
 
     var prompt = (string.IsNullOrEmpty(request.SystemPrompt)
         ? request.UserPrompt
@@ -492,6 +493,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
             // keep the closing result.
             AgentOs.RemoteAgent.CliProgress.Result? final = null;
             string? lastStep = null;
+            var mainModels = new List<string>();
             var raw = new System.Text.StringBuilder();
             var toolCalls = new AgentOs.RemoteAgent.CliToolCalls(DateTimeOffset.UtcNow);
             try
@@ -501,6 +503,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
                     var ev = AgentOs.RemoteAgent.CliProgress.Read(line);
                     var now = DateTimeOffset.UtcNow;
                     toolCalls.Observe(ev, now);
+                    if (ev.Model is { } model && (mainModels.Count == 0 || mainModels[^1] != model)) { mainModels.Add(model); }
                     if (ev.Final is { } result) { final = result; }
                     else if (raw.Length < 64 * 1024) { raw.AppendLine(line); }
                     if (ev.Step is { } step && step != lastStep)
@@ -526,8 +529,12 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
             await process.WaitForExitAsync().ConfigureAwait(false);
             if (final is not null)
             {
-                // Metrics first: the CLI's own usage travels back, so the server shows real tokens, not an estimate.
-                var used = final.Tokens();
+                // Metrics first: the CLI's own usage travels back, so the server shows real tokens and the models that really
+                // ran, not an estimate and the model it asked for.
+                var sessionModels = AgentOs.RemoteAgent.CliModelUsage.Read(final.ModelUsage, mainModels);
+                var models = AgentOs.RemoteAgent.CliModelUsage.Since(sessionModels, resumeArgs.Length > 0 ? resumed?.Used : null);
+                var used = AgentOs.RemoteAgent.CliModelUsage.Total(models) ?? final.Tokens();
+                if (models.Count > 0) { Console.WriteLine($"[agent] {request.Id}: ran on {string.Join(", ", models.Select(m => m.Model))}"); }
                 // A run with hands that stopped short (turn or context limit) may have done real work: it is reported as
                 // a reply without its answer, so the server asks for the answer instead of discarding the work.
                 var stoppedShort = keepable && AgentOs.RemoteAgent.RunContinuation.StoppedShort(final);
@@ -536,6 +543,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
                     park = true;
                     parkSession = final.SessionId;
                     parkContextFull = AgentOs.RemoteAgent.RunContinuation.ContextFull(final);
+                    parkUsed = sessionModels;
                 }
                 return await WithUploadsAsync((stoppedShort
                     ? new RemoteExecResult(request.Id, true,
@@ -549,6 +557,8 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
                     OutputTokens = used?.Output,
                     CacheReadTokens = used?.CacheRead,
                     CacheWriteTokens = used?.CacheWrite,
+                    ReasoningTokens = used?.Reasoning,
+                    Models = models.Count > 0 ? models : null,
                 }).ConfigureAwait(false);
             }
             // No result event (killed by Stop, crashed, not logged in): fall through to the exit-code report.
@@ -599,7 +609,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
         if (park && !keepRun)
         {
             AgentOs.RemoteAgent.RunContinuation.Mark(runDir);
-            continuations.Park(request.Id, runDir, parkSession, parkContextFull, DateTimeOffset.UtcNow);
+            continuations.Park(request.Id, runDir, parkSession, parkContextFull, DateTimeOffset.UtcNow, parkUsed);
         }
         else if (!keepRun) { AgentOs.RemoteAgent.ScopedAutonomy.TryDelete(runDir); }
         // Defence in depth: what a run put next to the run folders goes when the last run in flight ends.
@@ -935,6 +945,9 @@ internal sealed record RemoteExecResult(string Id, bool Ok, string Content, stri
     public int? OutputTokens { get; init; }
     public int? CacheReadTokens { get; init; }
     public int? CacheWriteTokens { get; init; }
+    public int? ReasoningTokens { get; init; }
+    // The models that did the work, the main one first (CliModelUsage.cs); null = the CLI didn't say.
+    public IReadOnlyList<AgentOs.RemoteAgent.CliModelTokens>? Models { get; init; }
     // This run continued an earlier one's CLI session (`--resume <id>` in its kept folder) — not a fresh conversation.
     public bool Resumed { get; init; }
 }

@@ -83,6 +83,47 @@ public sealed class AgentRunMetricsTests
         public bool IsAdmin => false;
     }
 
+    // A Coding run on Opus that gave part of the work to a Sonnet helper: each model is charged its own tokens, and the
+    // totals count the run once.
+    [Fact]
+    public async Task SaveAgentRun_OnTwoModels_CountsEachModelsOwnTokens()
+    {
+        var options = new DbContextOptionsBuilder<PipelineDbContext>().UseInMemoryDatabase($"agentrun-{Guid.NewGuid()}").Options;
+        var now = DateTimeOffset.UtcNow;
+        await using (var db = new PipelineDbContext(options, new FixedTenant("t1")))
+        {
+            await new PipelineRunRepository(db, new FixedTenant("t1")).SaveAgentRunAsync(
+                new AgentRunRecord(Guid.NewGuid(), "Coding · #15", "Coding", true, now, now, [TwoModels(now), OneModel(now)]), "t1");
+        }
+
+        await using var read = new PipelineDbContext(options, new FixedTenant("x"));
+        var sum = await new PipelineRunRepository(read, new FixedTenant("x")).GetCostSummaryForTenantAsync("t1");
+
+        ShouldCountEachModel(sum);
+        (await read.RunMetrics.IgnoreQueryFilters().Where(m => m.TokensIn == 100).SingleAsync()).ModelUsage.ShouldBeNull();   // one model: no split stored
+    }
+
+    internal static LlmCallRecord TwoModels(DateTimeOffset at) =>
+        new("Coding", "claude-opus-5-6", "RemoteAgent", 1000, 90, 700, 200, 0, 0.5m, TimeSpan.FromSeconds(3), true, null, at)
+        {
+            Models = [new ModelUsage("claude-opus-5-6", 800, 40, 700, 50), new ModelUsage("claude-sonnet-5-6", 200, 50, 0, 150)],
+        };
+
+    internal static LlmCallRecord OneModel(DateTimeOffset at) =>
+        new("Coding", "claude-opus-5-6", "RemoteAgent", 100, 10, 0, 0, 0, 0.25m, TimeSpan.FromSeconds(3), true, null, at);
+
+    internal static void ShouldCountEachModel(CostSummary sum)
+    {
+        sum.CallCount.ShouldBe(2);
+        sum.TotalTokensIn.ShouldBe(1100);
+        sum.TotalTokensOut.ShouldBe(100);
+        sum.ByModel.ShouldBe([
+            new CostBucket("claude-opus-5-6", 0.75m, 900, 50, 2, 700, 50),
+            new CostBucket("claude-sonnet-5-6", 0m, 200, 50, 1, 0, 150),
+        ]);
+        sum.ByAgent.ShouldHaveSingleItem().TokensIn.ShouldBe(1100);
+    }
+
     [Fact]
     public async Task SaveAgentRun_IsCountedByTheCostSummary()
     {

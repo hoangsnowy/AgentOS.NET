@@ -223,7 +223,7 @@ else
                     @foreach (var m in models)
                     {
                         <div class="ins-bar-row">
-                            <div class="ins-bar-label" title="@m.Key">@m.Key</div>
+                            <div class="ins-bar-label" title="@ModelLabel(m.Key)">@ModelLabel(m.Key)</div>
                             <div class="ins-bar-track"><div class="ins-bar-fill" style="width:@(Pct(m.Est, maxEst))%"></div></div>
                             <div class="ins-bar-val">$@m.Est.ToString("0.0000", CultureInfo.InvariantCulture)</div>
                         </div>
@@ -476,6 +476,10 @@ else
         string.IsNullOrEmpty(role) ? "Unnamed agent" : AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(role);
 
     // ── would-be metered-API cost of tokens a model produced (the "≈ API" figure; $0-path honest estimate) ──
+    // Calls made before runners reported their model, by a CLI that doesn't say, or that failed before one answered.
+    internal static string ModelLabel(string model) =>
+        string.IsNullOrWhiteSpace(model) || model == AgentOs.Modules.RemoteAgent.RemoteAgentLlmClient.ComputerDefaultModel ? "Model not recorded" : model;
+
     // Cached prompt tokens at the cache rate: they are most of an agentic run's input and cost a fraction of a fresh one.
     internal static decimal WouldBe(AgentOs.Modules.Pipeline.Persistence.CostBucket m)
         => CostCalculator.EstimateTotal(m.Key, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);

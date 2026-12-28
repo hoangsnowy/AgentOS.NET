@@ -27,6 +27,9 @@ public sealed record LlmCallRecord(
 {
     /// <summary>Why the call was made (<see cref="LlmRequest.Purpose"/>); null = the agent's own work.</summary>
     public string? Purpose { get; init; }
+
+    /// <summary>The split per model when the call ran on more than one (<see cref="LlmResponse.Models"/>); else empty.</summary>
+    public IReadOnlyList<ModelUsage> Models { get; init; } = [];
 }
 
 /// <summary>The known <see cref="LlmRequest.Purpose"/> values.</summary>
