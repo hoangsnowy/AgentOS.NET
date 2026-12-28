@@ -282,7 +282,7 @@ public sealed class GitHubRepoSafetyTests
     [InlineData("open", "null", PrMergeState.Clean)]
     public async Task GetMergeState_AClosedPullRequest_IsNotMergeable(string state, string mergedAt, PrMergeState expected)
     {
-        var pr = Model<PullRequest>($$"""{"number":5,"state":"{{state}}","merged_at":{{mergedAt}},"mergeable":true,"mergeable_state":"clean","head":{"ref":"b","sha":"abc"},"base":{"ref":"main","sha":"def"}}""");
+        var pr = Model<PullRequest>($$$"""{"number":5,"state":"{{{state}}}","merged_at":{{{mergedAt}}},"mergeable":true,"mergeable_state":"clean","head":{"ref":"b","sha":"abc"},"base":{"ref":"main","sha":"def"}}""");
         Client.PullRequest.Get(Owner, Repo, 5).Returns(pr);
 
         (await Service().GetMergeStateAsync(Workspace(), 5)).ShouldBe(expected);

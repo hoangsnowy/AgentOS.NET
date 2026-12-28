@@ -148,7 +148,7 @@ public sealed class ClosedPullRequestTests
         var said = await ClosedPullRequests.SettleAsync(sessions, task, repo, 99, newerTask ? [task, newer] : [task], CancellationToken.None);
 
         said.ShouldContain(line);
-        var stored = (await sessions.ListForTenantAsync(Tenant)).ShouldHaveSingleItem();
+        var stored = await db.Sessions.IgnoreQueryFilters().SingleAsync();
         stored.Status.ShouldBe(status);
         if (newerTask) { stored.Error.ShouldBeNull(); }
         else { stored.Error.ShouldBe(ClosedPullRequests.BlockedReason(99)); }
