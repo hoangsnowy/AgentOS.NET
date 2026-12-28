@@ -78,6 +78,13 @@ public sealed record RemoteExecResult(string Id, bool Ok, string Content, string
     /// <summary>Input tokens written to the prompt cache (a subset of <see cref="InputTokens"/>).</summary>
     public int? CacheWriteTokens { get; init; }
 
+    /// <summary>Thinking tokens (a subset of <see cref="OutputTokens"/>); null = not reported.</summary>
+    public int? ReasoningTokens { get; init; }
+
+    /// <summary>The models that did the work, the main one first, with what each used; null = not reported (an older runner,
+    /// or a CLI that doesn't say). Read it through <see cref="RunnerUsage.Read"/>.</summary>
+    public System.Collections.Generic.IReadOnlyList<AgentOs.Domain.Llm.ModelUsage>? Models { get; init; }
+
     /// <summary>True only when the runner continued the earlier run this request resumed (<see cref="RemoteExecRequest.ResumeOf"/>):
     /// it ran the CLI with <c>--resume &lt;session&gt;</c> in that run's kept folder. An older runner never sets it.</summary>
     public bool Resumed { get; init; }

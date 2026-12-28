@@ -973,7 +973,7 @@ public sealed class GraphExecutor : IGraphExecutor
         => s.Record(new RunMetric(
             s.RunId, kcId, s.Iteration, agentName, m.Model, m.Provider,
             m.InputTokens, m.OutputTokens, m.Latency.TotalMilliseconds, m.CostUsd, true, null, _clock.GetUtcNow(),
-            m.CacheReadTokens, m.CacheWriteTokens, m.ReasoningTokens));
+            m.CacheReadTokens, m.CacheWriteTokens, m.ReasoningTokens) { Models = m.Models });
 
     // Record a raw-LLM / decision node's spend from its LlmResponse. These call the gateway directly (not
     // through a typed agent), so without this their tokens would never reach run_metrics.
@@ -981,7 +981,7 @@ public sealed class GraphExecutor : IGraphExecutor
         => s.Record(new RunMetric(
             s.RunId, "graph", 0, NodeLabel(node), r.Model, r.Provider,
             r.InputTokens, r.OutputTokens, r.Latency.TotalMilliseconds, r.CostUsd, true, null, _clock.GetUtcNow(),
-            r.CacheReadTokens, r.CacheWriteTokens, r.ReasoningTokens));
+            r.CacheReadTokens, r.CacheWriteTokens, r.ReasoningTokens) { Models = r.Models });
 
     // run_metrics.AgentName is capped at 64 chars; a node title can be longer, so clamp it.
     private static string NodeLabel(PlanNode node)

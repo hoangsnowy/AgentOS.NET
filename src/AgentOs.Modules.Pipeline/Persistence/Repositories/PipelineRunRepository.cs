@@ -61,6 +61,7 @@ internal sealed class PipelineRunRepository(
                 Iteration = m.Iteration,
                 AgentName = m.AgentName,
                 Model = m.Model,
+                ModelUsage = SplitJson(m.Models),
                 Provider = m.Provider,
                 TokensIn = m.TokensIn,
                 TokensOut = m.TokensOut,
@@ -90,8 +91,8 @@ internal sealed class PipelineRunRepository(
             UserStoryText = record.Label,
             Status = record.Success ? "Completed" : "Failed",
             TotalCostUsd = record.Calls.Sum(c => c.CostUsd),
-            TotalTokensIn = record.Calls.Sum(c => c.InputTokens),
-            TotalTokensOut = record.Calls.Sum(c => c.OutputTokens),
+            TotalTokensIn = Total(record.Calls, c => c.InputTokens),
+            TotalTokensOut = Total(record.Calls, c => c.OutputTokens),
             IterationCount = 0,
             CreatedAtUtc = record.StartedAtUtc,
             CompletedAtUtc = record.CompletedAtUtc,
@@ -109,6 +110,7 @@ internal sealed class PipelineRunRepository(
                 Iteration = 0,
                 AgentName = string.IsNullOrWhiteSpace(c.AgentRole) ? record.Agent : c.AgentRole,
                 Model = c.Model,
+                ModelUsage = SplitJson(c.Models),
                 Provider = c.Provider,
                 TokensIn = c.InputTokens,
                 TokensOut = c.OutputTokens,
@@ -161,7 +163,7 @@ internal sealed class PipelineRunRepository(
                 m.TimestampUtc,
                 m.CacheReadTokens,
                 m.CacheWriteTokens,
-                m.ReasoningTokens))
+                m.ReasoningTokens) { Models = Split(m.ModelUsage) })
             .ToList();
 
         return new PipelineRunRecord(
@@ -293,6 +295,7 @@ internal sealed class PipelineRunRepository(
                 m.AgentName,
                 m.Provider,
                 m.Model,
+                m.ModelUsage,
                 m.TokensIn,
                 m.TokensOut,
                 m.CacheReadTokens,
@@ -308,7 +311,12 @@ internal sealed class PipelineRunRepository(
             runIds.Add(m.RunId);
             Bump(byAgent, m.AgentName, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
             Bump(byProvider, m.Provider, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
-            Bump(byModel, m.Model, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
+            var split = Split(m.ModelUsage);
+            if (split.Count == 0) { Bump(byModel, m.Model, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens); }
+            foreach (var u in split)
+            {
+                Bump(byModel, u.Model, u.Model == m.Model ? m.CostUsd : 0m, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens);
+            }
             var day = m.TimestampUtc.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             Bump(byDay, day, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
         }
@@ -422,10 +430,21 @@ internal sealed class PipelineRunRepository(
         };
     }
 
+    // The split of a call that ran on several models, as stored in ModelUsage; null when one model did it all.
+    private static string? SplitJson(IReadOnlyList<AgentOs.Domain.Llm.ModelUsage> models) =>
+        models.Count > 1 ? JsonSerializer.Serialize(models, PersistenceJson.Options) : null;
+
+    private static List<AgentOs.Domain.Llm.ModelUsage> Split(string? json) =>
+        json is null ? [] : JsonSerializer.Deserialize<List<AgentOs.Domain.Llm.ModelUsage>>(json, PersistenceJson.Options) ?? [];
+
+    // A run's own total stays a 32-bit column; adding up in 64 bits keeps an absurd report from losing the whole run.
+    private static int Total(IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> calls, Func<AgentOs.Domain.Llm.LlmCallRecord, int> tokens) =>
+        (int)Math.Min(int.MaxValue, calls.Sum(c => (long)tokens(c)));
+
     private static void Bump(Dictionary<string, Acc> map, string key, decimal cost, int tokensIn, int tokensOut, int cacheRead, int cacheWrite)
     {
         // CollectionsMarshal would avoid the double lookup, but a plain get/set keeps it simple; the
-        // map is keyed by a bounded set (agent / provider / model names, or days).
+        // map holds one entry per agent, provider, model name or day.
         map.TryGetValue(key, out var acc);
         acc.Add(cost, tokensIn, tokensOut, cacheRead, cacheWrite);
         map[key] = acc;
@@ -493,7 +512,7 @@ internal sealed class PipelineRunRepository(
 
         var byAgent = await GroupByColumnAsync(conn, "AgentName", parms, ct).ConfigureAwait(false);
         var byProvider = await GroupByColumnAsync(conn, "Provider", parms, ct).ConfigureAwait(false);
-        var byModel = await GroupByColumnAsync(conn, "Model", parms, ct).ConfigureAwait(false);
+        var byModel = await GroupByModelAsync(conn, parms, ct).ConfigureAwait(false);
         var byDay = await GroupByDayAsync(conn, parms, ct).ConfigureAwait(false);
 
         return new CostSummary(
@@ -508,7 +527,7 @@ internal sealed class PipelineRunRepository(
     private static async Task<List<CostBucket>> GroupByColumnAsync(
         DbConnection conn, string column, object parms, CancellationToken ct)
     {
-        // `column` is one of three compile-time constants below — never user input — so the
+        // `column` is one of two compile-time constants above — never user input — so the
         // interpolation is not a SQL-injection vector; the tenant/since values stay parameterized.
         var sql = $"""
             SELECT
@@ -523,6 +542,31 @@ internal sealed class PipelineRunRepository(
             {CostWhere}
             GROUP BY "{column}"
             ORDER BY SUM("CostUsd") DESC, "{column}"
+            """;
+        var rows = await conn.QueryAsync<BucketRow>(
+            new CommandDefinition(sql, parms, cancellationToken: ct)).ConfigureAwait(false);
+        return [.. rows.Select(r => r.ToBucket())];
+    }
+
+    // A call that ran on several models (ModelUsage) counts under each of them with that model's own tokens; its cost, which
+    // is recorded for the call as a whole, stays with the main model. Every other call has no split and joins to nothing.
+    private static async Task<List<CostBucket>> GroupByModelAsync(DbConnection conn, object parms, CancellationToken ct)
+    {
+        var sql = $"""
+            SELECT
+                COALESCE(u."model", m."Model") AS Key,
+                SUM(CASE WHEN u."model" IS NULL OR u."model" = m."Model" THEN m."CostUsd" ELSE 0 END) AS CostUsd,
+                SUM(COALESCE(u."inputTokens", m."TokensIn"))::bigint    AS TokensIn,
+                SUM(COALESCE(u."outputTokens", m."TokensOut"))::bigint  AS TokensOut,
+                SUM(COALESCE(u."cacheReadTokens", m."CacheReadTokens"))::bigint   AS CacheReadTokens,
+                SUM(COALESCE(u."cacheWriteTokens", m."CacheWriteTokens"))::bigint AS CacheWriteTokens,
+                COUNT(*)::int       AS Calls
+            FROM pipeline.run_metrics m
+            LEFT JOIN LATERAL jsonb_to_recordset(m."ModelUsage") AS u("model" text, "inputTokens" bigint, "outputTokens" bigint,
+                "cacheReadTokens" bigint, "cacheWriteTokens" bigint) ON TRUE
+            {CostWhere}
+            GROUP BY 1
+            ORDER BY 2 DESC, 1
             """;
         var rows = await conn.QueryAsync<BucketRow>(
             new CommandDefinition(sql, parms, cancellationToken: ct)).ConfigureAwait(false);

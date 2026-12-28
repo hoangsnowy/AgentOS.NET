@@ -1,6 +1,7 @@
 // Insights shows one row per agent role: the 5-agent pipeline files calls as "CodingAgent", the Board's agents as
 // "Coding" — on the lab both showed as two separate "Coding" rows.
 
+using System.Linq;
 using AgentOs.Modules.Pipeline.Persistence;
 using AgentOs.Web.Components.Pages;
 using Shouldly;
@@ -27,6 +28,34 @@ public sealed class InsightsByRoleTests
         rows["Coding"].Calls.ShouldBe(8);
         rows["Coding"].CacheReadTokens.ShouldBe(4100);
         rows["Coding"].CostUsd.ShouldBe(0.01m);
+    }
+
+    [Theory]
+    [InlineData("claude-opus-5-6", "claude-opus-5-6")]
+    [InlineData("computer-default", "Model not recorded")]
+    [InlineData("", "Model not recorded")]
+    public void ModelLabel_NeverShowsAnInternalName(string stored, string shown) => InsightsApp.ModelLabel(stored).ShouldBe(shown);
+
+    [Fact]
+    public void SpendByModel_OneRowPerName_HighestFirst()
+    {
+        InsightsApp.SpendByModel([
+            new CostBucket("", 0m, 0, 0, 3),
+            new CostBucket("computer-default", 0m, 1_000_000, 0, 5),
+            new CostBucket("claude-opus-5-6", 0m, 10_000_000, 0, 1),
+        ]).ShouldBe([("claude-opus-5-6", 40m), ("Model not recorded", 15m)]);
+    }
+
+    // A member's computer names the models: a broken one must not grow the page for everybody.
+    [Fact]
+    public void SpendByModel_ManyNames_FoldsTheSmallestIntoOneRow()
+    {
+        var rows = InsightsApp.SpendByModel(Enumerable.Range(1, 500).Select(i => new CostBucket($"made-up-{i}", 0m, i * 1_000_000, 0, 1)));
+
+        rows.Count.ShouldBe(InsightsApp.MaxModelRows);
+        rows[0].ShouldBe(("made-up-500", 7500m));
+        rows[^1].Label.ShouldBe("491 other models");
+        rows.Sum(r => r.Est).ShouldBe(15m * 500 * 501 / 2);
     }
 
     [Fact]

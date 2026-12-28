@@ -71,6 +71,8 @@
     <Compile Include="..\..\src\AgentOs.RemoteAgent\PreviewProcess.cs" Link="Linked\PreviewProcess.cs" />
     <Compile Include="..\..\src\AgentOs.RemoteAgent\KeepAwake.cs" Link="Linked\KeepAwake.cs" />
     <Compile Include="..\..\src\AgentOs.RemoteAgent\CliModel.cs" Link="Linked\CliModel.cs" />
+    <Compile Include="..\..\src\AgentOs.RemoteAgent\CliModelUsage.cs" Link="Linked\CliModelUsage.cs" />
+    <Compile Include="..\..\src\AgentOs.RemoteAgent\RunnerReply.cs" Link="Linked\RunnerReply.cs" />
     <Compile Include="..\..\src\AgentOs.RemoteAgent\RunFiles.cs" Link="Linked\RunFiles.cs" />
     <Compile Include="..\..\src\AgentOs.RemoteAgent\RunUploads.cs" Link="Linked\RunUploads.cs" />
     <Compile Include="..\..\src\AgentOs.RemoteAgent\RunContinuation.cs" Link="Linked\RunContinuation.cs" />

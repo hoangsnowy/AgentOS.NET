@@ -58,7 +58,7 @@ public sealed class CliProgressTests
         final.CostUsd.ShouldBe(0.4213m);
         final.Usage!.Value.GetProperty("cache_read_input_tokens").GetInt32().ShouldBe(3000);
         // Claude reports input WITHOUT cache reads/writes; normalised, the cache is a subset of the input.
-        final.Tokens().ShouldBe((3012, 900, 3000, 0));
+        final.Tokens().ShouldBe((3012, 900, 3000, 0, 0));
     }
 
     [Fact]

@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AgentOs.Domain.Llm;
 using AgentOs.Modules.Pipeline.Persistence;
@@ -27,7 +28,7 @@ public sealed class TokenTotalsRealPostgresTests
             : null;
 
     [Fact]
-    public async Task CostSummary_OnRealPostgres_AddsUpMoreThanTwoBillionTokens()
+    public async Task CostSummary_OnRealPostgres_AddsUpMoreThanTwoBillionTokens_AndEachModelsOwn()
     {
         var server = ServerConnection ?? string.Empty;
         if (server.Length == 0) { Assert.Skip("RUN_AGENTOS_E2E_REAL + AGENTOS_PG_CONN required."); }
@@ -51,16 +52,26 @@ public sealed class TokenTotalsRealPostgresTests
                 await repo.SaveAgentRunAsync(new AgentRunRecord(Guid.NewGuid(), "Coding · #2", "Coding", true, now, now, [call]), "tenant-a");
             }
 
+            await using (var db = new PipelineDbContext(options, new Tenant("tenant-b")))
+            {
+                await new PipelineRunRepository(db, new Tenant("tenant-b")).SaveAgentRunAsync(new AgentRunRecord(Guid.NewGuid(), "Coding · #15", "Coding",
+                    true, now, now, [AgentRunMetricsTests.TwoModels(now), AgentRunMetricsTests.OneModel(now)]), "tenant-b");
+            }
+
             await using var read = new PipelineDbContext(options, new Tenant("x"));
-            var sum = await new PipelineRunRepository(read, new Tenant("x"), new NpgsqlConnectionFactory(cs)).GetCostSummaryForTenantAsync("tenant-a");
+            var dapper = new PipelineRunRepository(read, new Tenant("x"), new NpgsqlConnectionFactory(cs));
+            // The per-model split is unpacked in SQL here and in C# in the in-memory path: both must say the same.
+            AgentRunMetricsTests.ShouldCountEachModel(await dapper.GetCostSummaryForTenantAsync("tenant-b"));
+            (await dapper.GetCostSummaryForTenantAsync("tenant-b", now.AddMinutes(5))).CallCount.ShouldBe(0);
+
+            var sum = await dapper.GetCostSummaryForTenantAsync("tenant-a");
 
             sum.TotalTokensIn.ShouldBe(4_000_000_000L);
             sum.TotalTokensOut.ShouldBe(3_000_000_000L);
             sum.TotalCacheReadTokens.ShouldBe(3_800_000_000L);
             IReadOnlyList<CostBucket>[] breakdowns = [sum.ByAgent, sum.ByProvider, sum.ByModel, sum.ByDay];
-            foreach (var breakdown in breakdowns)
+            foreach (var bucket in breakdowns.Select(b => b.ShouldHaveSingleItem()))
             {
-                var bucket = breakdown.ShouldHaveSingleItem();
                 bucket.TokensIn.ShouldBe(4_000_000_000L);
                 bucket.TokensOut.ShouldBe(3_000_000_000L);
                 bucket.Calls.ShouldBe(2);

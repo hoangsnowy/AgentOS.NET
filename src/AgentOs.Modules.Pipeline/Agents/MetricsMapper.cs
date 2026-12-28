@@ -23,6 +23,7 @@ internal static class MetricsMapper
             CacheReadTokens = response.CacheReadTokens,
             CacheWriteTokens = response.CacheWriteTokens,
             ReasoningTokens = response.ReasoningTokens,
+            Models = response.Models,
         };
     }
 }

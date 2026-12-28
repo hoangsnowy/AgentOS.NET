@@ -41,7 +41,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
   locally.
 - **Knowledge graph** shared by the three phases of a ticket (slice 1).
 - **Insights.** Tokens per agent split into fresh input · cache read · cache write · output, cost per class,
-  delivery metrics (first-try rate, fix rounds, time to merge), real usage reported from members' computers.
+  delivery metrics (first-try rate, fix rounds, time to merge), real usage reported from members' computers: the
+  models that really ran, with every helper agent's tokens counted under its own model.
 - **LLM providers.** Claude, Azure OpenAI, Microsoft Agent Framework, bring-your-own-key OpenAI, Google
   Gemini and xAI Grok, plus an OpenAI-compatible provider for self-hosted / air-gapped models (vLLM, Ollama,
   LM Studio). Price table with exact-id lookup, prompt-cache rates and long-context tiers.

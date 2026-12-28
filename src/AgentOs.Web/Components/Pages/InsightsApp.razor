@@ -208,9 +208,7 @@ else
         @* ── Chart: spend by model (would-be ≈ API) ──────────────────────────────────────── *@
         <Panel Title="Spend by model">
             @{
-                var models = _summary!.ByModel
-                    .Select(m => (m.Key, m.Calls, Billed: m.CostUsd, Est: WouldBe(m)))
-                    .OrderByDescending(m => m.Est).ToList();
+                var models = SpendByModel(_summary!.ByModel);
                 var maxEst = models.Count == 0 ? 0m : models.Max(m => m.Est);
             }
             @if (models.Count == 0)
@@ -223,7 +221,7 @@ else
                     @foreach (var m in models)
                     {
                         <div class="ins-bar-row">
-                            <div class="ins-bar-label" title="@m.Key">@m.Key</div>
+                            <div class="ins-bar-label" title="@m.Label">@m.Label</div>
                             <div class="ins-bar-track"><div class="ins-bar-fill" style="width:@(Pct(m.Est, maxEst))%"></div></div>
                             <div class="ins-bar-val">$@m.Est.ToString("0.0000", CultureInfo.InvariantCulture)</div>
                         </div>
@@ -476,6 +474,23 @@ else
         string.IsNullOrEmpty(role) ? "Unnamed agent" : AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(role);
 
     // ── would-be metered-API cost of tokens a model produced (the "≈ API" figure; $0-path honest estimate) ──
+    // The chart's rows, highest estimate first. A member's computer names the models, so the list has an end: past
+    // MaxModelRows the smallest share one row.
+    internal const int MaxModelRows = 10;
+
+    internal static List<(string Label, decimal Est)> SpendByModel(IEnumerable<AgentOs.Modules.Pipeline.Persistence.CostBucket> buckets)
+    {
+        var rows = buckets.GroupBy(b => ModelLabel(b.Key), StringComparer.Ordinal).Select(g => (Label: g.Key, Est: g.Sum(WouldBe)))
+            .OrderByDescending(r => r.Est).ThenBy(r => r.Label, StringComparer.Ordinal).ToList();
+        if (rows.Count <= MaxModelRows) { return rows; }
+        var rest = rows.Skip(MaxModelRows - 1).ToList();
+        return [.. rows.Take(MaxModelRows - 1), ($"{Num(rest.Count)} other models", rest.Sum(r => r.Est))];
+    }
+
+    // Calls made before runners reported their model, by a CLI that doesn't say, or that failed before one answered.
+    internal static string ModelLabel(string model) =>
+        string.IsNullOrWhiteSpace(model) || model == AgentOs.Modules.RemoteAgent.RemoteAgentLlmClient.ComputerDefaultModel ? "Model not recorded" : model;
+
     // Cached prompt tokens at the cache rate: they are most of an agentic run's input and cost a fraction of a fresh one.
     internal static decimal WouldBe(AgentOs.Modules.Pipeline.Persistence.CostBucket m)
         => CostCalculator.EstimateTotal(m.Key, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);

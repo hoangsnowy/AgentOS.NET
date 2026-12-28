@@ -33,6 +33,10 @@ public sealed record LlmResponse(
     /// <summary>Reasoning / thinking tokens — a subset of <see cref="OutputTokens"/> (billed as output).</summary>
     public int ReasoningTokens { get; init; }
 
+    /// <summary>The split per model when the call ran on more than one (<see cref="Model"/> is the main one and comes first);
+    /// empty for a call on a single model. The totals above cover all of them.</summary>
+    public System.Collections.Generic.IReadOnlyList<ModelUsage> Models { get; init; } = [];
+
     /// <summary>The files the paired runner sent back and the server stored (<see cref="LlmRequest.Uploads"/>), by path.</summary>
     public System.Collections.Generic.IReadOnlyList<AgentOs.Domain.Files.StoredFileInfo> Uploaded { get; init; } = [];
 
