@@ -80,7 +80,7 @@
         <div class="k">Agent runs</div>
     </div>
     <div class="metric">
-        <div class="v">@SuccessLabel()</div>
+        <div class="v">@RunStatus.SuccessRate(_runs)</div>
         <div class="k">Success rate (last 50)</div>
     </div>
     <div class="metric">
@@ -301,7 +301,7 @@ else
                     {
                         <tr>
                             <td>@(string.IsNullOrWhiteSpace(r.UserStoryPreview) ? "—" : r.UserStoryPreview)</td>
-                            <td><Badge Variant="@StatusVariant(r.Status)">@StatusLabel(r.Status)</Badge></td>
+                            <td><Badge Variant="@RunStatus.Variant(r.Status)">@RunStatus.Label(r.Status)</Badge></td>
                             <td class="num">@r.IterationCount</td>
                             @if (_isAdmin) { <td class="num">@Money(r.TotalCostUsd)</td> }
                             <td class="muted">@r.CreatedAtUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
@@ -480,13 +480,6 @@ else
     internal static decimal WouldBe(AgentOs.Modules.Pipeline.Persistence.CostBucket m)
         => CostCalculator.EstimateTotal(m.Key, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
 
-    private string SuccessLabel()
-    {
-        if (_runs is null || _runs.Count == 0) { return "—"; }
-        var done = _runs.Count(r => r.Status == "Done");
-        return (int)System.Math.Round(100.0 * done / _runs.Count) + "%";
-    }
-
     private string RoundsLabel()
     {
         if (_runs is null || _runs.Count == 0) { return "—"; }
@@ -550,22 +543,6 @@ else
         BudgetState.Exceeded => "err",
         BudgetState.Warn => "warn",
         _ => "",
-    };
-
-    private static Badge.BadgeVariant StatusVariant(string status) => status switch
-    {
-        "Done" => Badge.BadgeVariant.Ok,
-        "MaxIterationReached" => Badge.BadgeVariant.Warn,
-        "Failed" => Badge.BadgeVariant.Err,
-        _ => Badge.BadgeVariant.Default,
-    };
-
-    private static string StatusLabel(string status) => status switch
-    {
-        "Done" => "Complete",
-        "MaxIterationReached" => "Iteration limit",
-        "Failed" => "Failed",
-        _ => status,
     };
 
     private static string Money(decimal v) => "$" + v.ToString("0.0000", CultureInfo.InvariantCulture);

@@ -133,7 +133,7 @@
 
 <div class="home-kpis" role="list" aria-label="This workspace at a glance">
     <div class="home-kpi" role="listitem"><span class="home-kpi-v">@(_runs?.Count.ToString(CultureInfo.InvariantCulture) ?? "—")</span><span class="home-kpi-l">recent runs</span></div>
-    <div class="home-kpi" role="listitem"><span class="home-kpi-v">@SuccessLabel()</span><span class="home-kpi-l">completed</span></div>
+    <div class="home-kpi" role="listitem"><span class="home-kpi-v">@RunStatus.SuccessRate(_runs)</span><span class="home-kpi-l">completed</span></div>
     <div class="home-kpi" role="listitem">
         <span class="home-kpi-v">@(_budget is null ? "—" : Money(_budget.SpentUsd))</span>
         <span class="home-kpi-l">@(_budget is { CapUsd: > 0m } ? $"of {Money(_budget.CapUsd)} this month" : "spent this month")</span>
@@ -173,7 +173,7 @@
             @foreach (var r in _runs)
             {
                 <li class="home-run">
-                    <Badge Variant="@StatusVariant(r.Status)">@StatusLabel(r.Status)</Badge>
+                    <Badge Variant="@RunStatus.Variant(r.Status)">@RunStatus.Label(r.Status)</Badge>
                     <span class="home-run-story" title="@r.UserStoryPreview">@r.UserStoryPreview</span>
                     <span class="prefs-hint">@Money(r.TotalCostUsd) · @When(r.CreatedAtUtc)</span>
                 </li>
@@ -358,29 +358,6 @@
     {
         if (AppCatalog.Find(key) is { } app) { WM.OpenApp(app.Key, app.Title, app.Icon, app.W, app.H); }
     }
-
-    private string SuccessLabel()
-    {
-        if (_runs is null || _runs.Count == 0) { return "—"; }
-        var done = _runs.Count(r => r.Status == "Done");
-        return (int)Math.Round(100.0 * done / _runs.Count) + "%";
-    }
-
-    private static Badge.BadgeVariant StatusVariant(string status) => status switch
-    {
-        "Done" => Badge.BadgeVariant.Ok,
-        "MaxIterationReached" => Badge.BadgeVariant.Warn,
-        "Failed" => Badge.BadgeVariant.Err,
-        _ => Badge.BadgeVariant.Default,
-    };
-
-    private static string StatusLabel(string status) => status switch
-    {
-        "Done" => "Complete",
-        "MaxIterationReached" => "Iteration limit",
-        "Failed" => "Failed",
-        _ => status,
-    };
 
     private static string Money(decimal v) => "$" + v.ToString("0.00", CultureInfo.InvariantCulture);
 
