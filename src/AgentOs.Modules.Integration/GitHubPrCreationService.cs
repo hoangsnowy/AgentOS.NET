@@ -94,6 +94,15 @@ public sealed partial class GitHubPrCreationService : IPrCreationService
                 report.Append(await LogTailAsync(client, workspace, run.Id).ConfigureAwait(false)).Append('\n');
                 if (report.Length > MaxChars) { break; }
             }
+            foreach (var status in await StatusesAsync(client, workspace, pr.Head.Sha).ConfigureAwait(false))
+            {
+                // A status carries one line and a link, no log: the link is where its tool put the details.
+                if (report.Length > MaxChars) { break; }
+                if (status.State.Value is not (CommitState.Failure or CommitState.Error)) { continue; }
+                report.Append("## ").Append(status.Context).Append(" — ").Append(status.State.StringValue).Append('\n');
+                if (!string.IsNullOrWhiteSpace(status.Description)) { report.Append(status.Description.Trim()).Append('\n'); }
+                if (!string.IsNullOrWhiteSpace(status.TargetUrl)) { report.Append("Details: ").Append(status.TargetUrl).Append('\n'); }
+            }
             return report.Length > MaxChars ? report.ToString(0, MaxChars) + "\n[truncated]" : report.ToString();
         }
         catch (Exception ex) when (ex is ApiException or System.Net.Http.HttpRequestException or TaskCanceledException)
@@ -113,7 +122,8 @@ public sealed partial class GitHubPrCreationService : IPrCreationService
             var client = _clients(workspace.AccessToken, workspace.Host);
             var pr = await client.PullRequest.Get(workspace.Owner, workspace.Repo, number).ConfigureAwait(false);
             var runs = (await client.Check.Run.GetAllForReference(workspace.Owner, workspace.Repo, pr.Head.Sha).ConfigureAwait(false)).CheckRuns;
-            return Combine(runs.Select(r => (r.Status.Value, r.Conclusion?.Value)));
+            var statuses = await StatusesAsync(client, workspace, pr.Head.Sha).ConfigureAwait(false);
+            return Combine([.. runs.Select(r => (r.Status.Value, r.Conclusion?.Value)), .. statuses.Select(s => AsCheck(s.State.Value))]);
         }
         catch (Exception ex) when (ex is ApiException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {
@@ -121,6 +131,28 @@ public sealed partial class GitHubPrCreationService : IPrCreationService
             return PrChecksState.None;
         }
     }
+
+    // Commit statuses — the other way a tool reports on a commit (Jenkins, Vercel, a script on the team's own computer),
+    // the latest per context. A token that may read check runs but not statuses keeps working on the check runs alone.
+    private async Task<IReadOnlyList<CommitStatus>> StatusesAsync(IGitHubClient client, WorkspaceDescriptor workspace, string sha)
+    {
+        try
+        {
+            return (await client.Repository.Status.GetCombined(workspace.Owner, workspace.Repo, sha).ConfigureAwait(false))?.Statuses ?? [];
+        }
+        catch (ApiException ex)
+        {
+            _logger.LogWarning(ex, "Commit statuses are not readable for {Owner}/{Repo}", workspace.Owner, workspace.Repo);
+            return [];
+        }
+    }
+
+    internal static (CheckStatus Status, CheckConclusion? Conclusion) AsCheck(CommitState state) => state switch
+    {
+        CommitState.Success => (CheckStatus.Completed, CheckConclusion.Success),
+        CommitState.Pending => (CheckStatus.InProgress, null),
+        _ => (CheckStatus.Completed, CheckConclusion.Failure),
+    };
 
     /// <summary>Failed beats running beats passed; nothing reported is None.</summary>
     internal static PrChecksState Combine(IEnumerable<(CheckStatus Status, CheckConclusion? Conclusion)> runs)

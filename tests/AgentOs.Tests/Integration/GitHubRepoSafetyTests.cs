@@ -64,6 +64,54 @@ public sealed class GitHubRepoSafetyTests
             .Returns(Model<PullRequestMerge>("""{"merged":true,"message":"merged","sha":"m1"}"""));
     }
 
+    private void Statuses(string statuses) =>
+        Client.Repository.Status.GetCombined(Owner, Repo, "abc").Returns(Model<CombinedCommitStatus>($$"""{"state":"pending","statuses":[{{statuses}}]}"""));
+
+    private void Runs(string conclusion) =>
+        Client.Check.Run.GetAllForReference(Owner, Repo, "abc").Returns(Model<CheckRunsResponse>(
+            $$"""{"total_count":1,"check_runs":[{"id":1,"name":"build","status":"completed","conclusion":"{{conclusion}}"}]}"""));
+
+    [Theory]
+    [InlineData("""{"context":"local/web","state":"success"},{"context":"local/backend","state":"success"}""", PrChecksState.Passed)]
+    [InlineData("""{"context":"local/web","state":"success"},{"context":"local/backend","state":"pending"}""", PrChecksState.Pending)]
+    [InlineData("""{"context":"local/web","state":"pending"},{"context":"local/backend","state":"failure"}""", PrChecksState.Failed)]
+    [InlineData("""{"context":"local/web","state":"error"}""", PrChecksState.Failed)]
+    [InlineData("", PrChecksState.None)]
+    public async Task GetChecksState_OnlyCommitStatuses_CountLikeChecks(string statuses, PrChecksState expected)
+    {
+        PullRequest(12);
+        Statuses(statuses);
+
+        (await Service().GetChecksStateAsync(Workspace(), 12, TestContext.Current.CancellationToken)).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task GetChecksState_GreenChecksAndAFailedStatus_IsFailed_AndTheReportSaysWhere()
+    {
+        PullRequest(12);
+        Runs("success");
+        Statuses("""{"context":"local/backend","state":"failure","description":"2 tests failed","target_url":"https://github.com/acme/shop/pull/12#c1"},{"context":"local/web","state":"success","description":"fine"}""");
+
+        (await Service().GetChecksStateAsync(Workspace(), 12, TestContext.Current.CancellationToken)).ShouldBe(PrChecksState.Failed);
+        var report = await Service().GetFailedChecksAsync(Workspace(), 12, TestContext.Current.CancellationToken);
+
+        report.ShouldContain("local/backend");
+        report.ShouldContain("2 tests failed");
+        report.ShouldContain("https://github.com/acme/shop/pull/12#c1");
+        report.ShouldNotContain("local/web");
+    }
+
+    [Fact]
+    public async Task GetChecksState_StatusesNotReadable_UsesTheCheckRuns()
+    {
+        PullRequest(12);
+        Runs("success");
+        Client.Repository.Status.Configure().GetCombined(Owner, Repo, "abc")
+            .Throws(new ForbiddenException(Substitute.For<IResponse>()));
+
+        (await Service().GetChecksStateAsync(Workspace(), 12, TestContext.Current.CancellationToken)).ShouldBe(PrChecksState.Passed);
+    }
+
     private static PullRequest Pr(int number, string head = "agentos/issue-5", bool draft = false, string state = "clean") =>
         Model<PullRequest>(
             $$$"""{"number":{{{number}}},"node_id":"PR_node","draft":{{{(draft ? "true" : "false")}}},"mergeable":true,"mergeable_state":"{{{state}}}","head":{"ref":"{{{head}}}","sha":"abc"},"base":{"ref":"main","sha":"def"},"user":{"login":"agentos-bot"}}""");
