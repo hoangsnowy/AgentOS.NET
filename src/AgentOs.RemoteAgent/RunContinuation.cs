@@ -53,6 +53,17 @@ internal sealed class RunContinuation
     /// <summary>A reply that holds no JSON object at all can't be the answer the prompt asked for.</summary>
     internal static bool LooksUnfinished(string? reply) => string.IsNullOrWhiteSpace(reply) || !reply.Contains('{', StringComparison.Ordinal);
 
+    /// <summary>The run's outcome after one more result event. A helper agent that finishes in the background gives the run
+    /// another turn, and the CLI prints a second result: "The helper is done, nothing to add." That turn's figures count, but
+    /// its small talk must not replace the answer the run already gave.</summary>
+    internal static CliProgress.Result Latest(CliProgress.Result? earlier, CliProgress.Result latest)
+    {
+        ArgumentNullException.ThrowIfNull(latest);
+        return earlier is { IsError: false } && !latest.IsError && !LooksUnfinished(earlier.Text) && LooksUnfinished(latest.Text)
+            ? latest with { Text = earlier.Text }
+            : latest;
+    }
+
     /// <summary>The CLI stopped before it answered: it reached its turn limit, or its context was full.</summary>
     internal static bool StoppedShort(CliProgress.Result result)
     {
