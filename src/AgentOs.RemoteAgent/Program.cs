@@ -210,7 +210,7 @@ connection.On<RemoteExecRequest>("Execute", request =>
         {
             // Stopped while it waited for a slot: never start it.
             var result = CancelledBeforeStart.TryRemove(request.Id, out _)
-                ? new RemoteExecResult(request.Id, false, string.Empty, "Stopped before it started.")
+                ? new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, "Stopped before it started.")
                 : await RunLlmAsync(request, ReportProgressAsync, ReadRunFileAsync, UploadRunFileAsync, ReportToolCallsAsync).ConfigureAwait(false);
             await connection.SendAsync("CompleteRequest", result).ConfigureAwait(false);
             // Print WHY on failure. Logging only ok=False made every distinct failure — CLI not on PATH, CLI not
@@ -328,7 +328,7 @@ await Task.Delay(Timeout.Infinite).ConfigureAwait(false);
 
 // ── M3: run the LLM CLI with the prompt piped to stdin ──────────────────────────────────────────
 
-static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<string, string, Task> report,
+static async Task<AgentOs.RemoteAgent.RunnerReply> RunLlmAsync(RemoteExecRequest request, Func<string, string, Task> report,
     Func<string, int, long, Task<AgentOs.RemoteAgent.RunFiles.Chunk?>> readFile,
     Func<string, AgentOs.Domain.Files.RunUploadChunk, Task<string?>> upload,
     Func<string, string, IReadOnlyList<AgentOs.RemoteAgent.RunnerToolEvent>, Task> reportTools)
@@ -413,7 +413,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
             Console.WriteLine($"[agent] {request.Id}: {AgentOs.RemoteAgent.RunFiles.Describe(files)}");
             if (await AgentOs.RemoteAgent.RunFiles.WriteAllAsync(runDir, files, (i, offset) => readFile(request.Id, i, offset)).ConfigureAwait(false) is { } refused)
             {
-                return new RemoteExecResult(request.Id, false, string.Empty, "Couldn't receive the files attached to this ticket: " + refused);
+                return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, "Couldn't receive the files attached to this ticket: " + refused);
             }
             // The one way the agent may copy them into its checkout (the scoped rules allow exactly this script).
             AgentOs.RemoteAgent.RunFiles.WriteCopyHelper(runDir);
@@ -531,10 +531,8 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
             {
                 // Metrics first: the CLI's own usage travels back, so the server shows real tokens and the models that really
                 // ran, not an estimate and the model it asked for.
-                var sessionModels = AgentOs.RemoteAgent.CliModelUsage.Read(final.ModelUsage, mainModels);
-                var models = AgentOs.RemoteAgent.CliModelUsage.Since(sessionModels, resumeArgs.Length > 0 ? resumed?.Used : null);
-                var used = AgentOs.RemoteAgent.CliModelUsage.Total(models) ?? final.Tokens();
-                if (models.Count > 0) { Console.WriteLine($"[agent] {request.Id}: ran on {string.Join(", ", models.Select(m => m.Model))}"); }
+                var usage = AgentOs.RemoteAgent.CliModelUsage.Of(final, mainModels, resumeArgs.Length > 0 ? resumed?.Used : null);
+                if (usage.Models.Count > 0) { Console.WriteLine($"[agent] {request.Id}: ran on {string.Join(", ", usage.Models.Select(m => m.Model))}"); }
                 // A run with hands that stopped short (turn or context limit) may have done real work: it is reported as
                 // a reply without its answer, so the server asks for the answer instead of discarding the work.
                 var stoppedShort = keepable && AgentOs.RemoteAgent.RunContinuation.StoppedShort(final);
@@ -543,23 +541,15 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
                     park = true;
                     parkSession = final.SessionId;
                     parkContextFull = AgentOs.RemoteAgent.RunContinuation.ContextFull(final);
-                    parkUsed = sessionModels;
+                    parkUsed = usage.Session;
                 }
                 return await WithUploadsAsync((stoppedShort
-                    ? new RemoteExecResult(request.Id, true,
+                    ? new AgentOs.RemoteAgent.RunnerReply(request.Id, true,
                         (final.IsError ? AgentOs.RemoteAgent.RunContinuation.StoppedNote(final)
                             : (final.Text.Trim() + "\n\n" + AgentOs.RemoteAgent.RunContinuation.StoppedNote(final)).Trim()), null)
                     : final.IsError
-                    ? new RemoteExecResult(request.Id, false, string.Empty, final.Text.Length > 0 ? final.Text : streamErr.Trim())
-                    : new RemoteExecResult(request.Id, true, final.Text.Trim(), null)) with
-                {
-                    InputTokens = used?.Input,
-                    OutputTokens = used?.Output,
-                    CacheReadTokens = used?.CacheRead,
-                    CacheWriteTokens = used?.CacheWrite,
-                    ReasoningTokens = used?.Reasoning,
-                    Models = models.Count > 0 ? models : null,
-                }).ConfigureAwait(false);
+                    ? new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, final.Text.Length > 0 ? final.Text : streamErr.Trim())
+                    : new AgentOs.RemoteAgent.RunnerReply(request.Id, true, final.Text.Trim(), null)).With(usage)).ConfigureAwait(false);
             }
             // No result event (killed by Stop, crashed, not logged in): fall through to the exit-code report.
             stdout = raw.ToString();
@@ -574,7 +564,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
         if (process.ExitCode == 0)
         {
             park = keepable && resumed is null && AgentOs.RemoteAgent.RunContinuation.LooksUnfinished(stdout);
-            return await WithUploadsAsync(new RemoteExecResult(request.Id, true, stdout.Trim(), null)).ConfigureAwait(false);
+            return await WithUploadsAsync(new AgentOs.RemoteAgent.RunnerReply(request.Id, true, stdout.Trim(), null)).ConfigureAwait(false);
         }
 
         // CLI agents routinely print the reason on STDOUT and exit non-zero (claude's
@@ -582,14 +572,14 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
         // stderr produced a bare "exit 1: " and hid the one line that says what to do about it.
         var detail = stderr.Trim();
         if (detail.Length == 0) { detail = stdout.Trim(); }
-        return new RemoteExecResult(request.Id, false, string.Empty, $"exit {process.ExitCode}: {detail}");
+        return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, $"exit {process.ExitCode}: {detail}");
     }
-    catch (System.ComponentModel.Win32Exception ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
-    catch (System.IO.IOException ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
-    catch (InvalidOperationException ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
-    catch (TimeoutException ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
-    catch (Microsoft.AspNetCore.SignalR.HubException ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
-    catch (UnauthorizedAccessException ex) { return new RemoteExecResult(request.Id, false, string.Empty, ex.Message); }
+    catch (System.ComponentModel.Win32Exception ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
+    catch (System.IO.IOException ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
+    catch (InvalidOperationException ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
+    catch (TimeoutException ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
+    catch (Microsoft.AspNetCore.SignalR.HubException ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
+    catch (UnauthorizedAccessException ex) { return new AgentOs.RemoteAgent.RunnerReply(request.Id, false, string.Empty, ex.Message); }
     finally
     {
         RunningCli.TryRemove(request.Id, out _);
@@ -620,7 +610,7 @@ static async Task<RemoteExecResult> RunLlmAsync(RemoteExecRequest request, Func<
     // here (RunUploads) and again piece by piece there — before the run folder goes. Never fails the run itself. Every
     // successful reply passes through here — a "stopped short" one and a follow-up's too — so it also carries whether
     // this run continued an earlier one's session.
-    async Task<RemoteExecResult> WithUploadsAsync(RemoteExecResult result)
+    async Task<AgentOs.RemoteAgent.RunnerReply> WithUploadsAsync(AgentOs.RemoteAgent.RunnerReply result)
     {
         result = result with { Resumed = resumeArgs.Length > 0 };
         if (!result.Ok || request.Collect is not { } collect) { return result; }
@@ -938,19 +928,6 @@ internal static partial class Program
 internal sealed record RemoteExecRequest(string Id, string SystemPrompt, string UserPrompt, string Model, string? Cli = null, string? Autonomy = null,
     IReadOnlyList<AgentOs.RemoteAgent.RunFiles.Entry>? Files = null, AgentOs.RemoteAgent.RunUploads.Limits? Collect = null, string? ResumeOf = null);
 internal sealed record WriteFilesInput(IReadOnlyList<AgentOs.RemoteAgent.RunFiles.Entry>? Files);
-internal sealed record RemoteExecResult(string Id, bool Ok, string Content, string? Error)
-{
-    // Real usage reported by the CLI (cache reads/writes are a subset of the input); null = not reported.
-    public int? InputTokens { get; init; }
-    public int? OutputTokens { get; init; }
-    public int? CacheReadTokens { get; init; }
-    public int? CacheWriteTokens { get; init; }
-    public int? ReasoningTokens { get; init; }
-    // The models that did the work, the main one first (CliModelUsage.cs); null = the CLI didn't say.
-    public IReadOnlyList<AgentOs.RemoteAgent.CliModelTokens>? Models { get; init; }
-    // This run continued an earlier one's CLI session (`--resume <id>` in its kept folder) — not a fresh conversation.
-    public bool Resumed { get; init; }
-}
 internal sealed record RunnerToolCall(string RequestId, string ToolCallId, string ToolName, string JsonInput);
 internal sealed record RunnerToolResult(string RequestId, string ToolCallId, bool Ok, string JsonOutput, string? Error);
 

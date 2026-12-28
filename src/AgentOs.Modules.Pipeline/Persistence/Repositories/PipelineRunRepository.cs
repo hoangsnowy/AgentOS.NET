@@ -61,6 +61,7 @@ internal sealed class PipelineRunRepository(
                 Iteration = m.Iteration,
                 AgentName = m.AgentName,
                 Model = m.Model,
+                ModelUsage = SplitJson(m.Models),
                 Provider = m.Provider,
                 TokensIn = m.TokensIn,
                 TokensOut = m.TokensOut,
@@ -90,8 +91,8 @@ internal sealed class PipelineRunRepository(
             UserStoryText = record.Label,
             Status = record.Success ? "Completed" : "Failed",
             TotalCostUsd = record.Calls.Sum(c => c.CostUsd),
-            TotalTokensIn = record.Calls.Sum(c => c.InputTokens),
-            TotalTokensOut = record.Calls.Sum(c => c.OutputTokens),
+            TotalTokensIn = Total(record.Calls, c => c.InputTokens),
+            TotalTokensOut = Total(record.Calls, c => c.OutputTokens),
             IterationCount = 0,
             CreatedAtUtc = record.StartedAtUtc,
             CompletedAtUtc = record.CompletedAtUtc,
@@ -109,7 +110,7 @@ internal sealed class PipelineRunRepository(
                 Iteration = 0,
                 AgentName = string.IsNullOrWhiteSpace(c.AgentRole) ? record.Agent : c.AgentRole,
                 Model = c.Model,
-                ModelUsage = c.Models.Count > 1 ? JsonSerializer.Serialize(c.Models, PersistenceJson.Options) : null,
+                ModelUsage = SplitJson(c.Models),
                 Provider = c.Provider,
                 TokensIn = c.InputTokens,
                 TokensOut = c.OutputTokens,
@@ -162,7 +163,7 @@ internal sealed class PipelineRunRepository(
                 m.TimestampUtc,
                 m.CacheReadTokens,
                 m.CacheWriteTokens,
-                m.ReasoningTokens))
+                m.ReasoningTokens) { Models = Split(m.ModelUsage) })
             .ToList();
 
         return new PipelineRunRecord(
@@ -310,14 +311,12 @@ internal sealed class PipelineRunRepository(
             runIds.Add(m.RunId);
             Bump(byAgent, m.AgentName, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
             Bump(byProvider, m.Provider, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
-            if (m.ModelUsage is { } split && JsonSerializer.Deserialize<List<AgentOs.Domain.Llm.ModelUsage>>(split, PersistenceJson.Options) is { Count: > 0 } models)
+            var split = Split(m.ModelUsage);
+            if (split.Count == 0) { Bump(byModel, m.Model, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens); }
+            foreach (var u in split)
             {
-                foreach (var u in models)
-                {
-                    Bump(byModel, u.Model, u.Model == m.Model ? m.CostUsd : 0m, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens);
-                }
+                Bump(byModel, u.Model, u.Model == m.Model ? m.CostUsd : 0m, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens);
             }
-            else { Bump(byModel, m.Model, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens); }
             var day = m.TimestampUtc.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             Bump(byDay, day, m.CostUsd, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
         }
@@ -431,10 +430,21 @@ internal sealed class PipelineRunRepository(
         };
     }
 
+    // The split of a call that ran on several models, as stored in ModelUsage; null when one model did it all.
+    private static string? SplitJson(IReadOnlyList<AgentOs.Domain.Llm.ModelUsage> models) =>
+        models.Count > 1 ? JsonSerializer.Serialize(models, PersistenceJson.Options) : null;
+
+    private static List<AgentOs.Domain.Llm.ModelUsage> Split(string? json) =>
+        json is null ? [] : JsonSerializer.Deserialize<List<AgentOs.Domain.Llm.ModelUsage>>(json, PersistenceJson.Options) ?? [];
+
+    // A run's own total stays a 32-bit column; adding up in 64 bits keeps an absurd report from losing the whole run.
+    private static int Total(IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> calls, Func<AgentOs.Domain.Llm.LlmCallRecord, int> tokens) =>
+        (int)Math.Min(int.MaxValue, calls.Sum(c => (long)tokens(c)));
+
     private static void Bump(Dictionary<string, Acc> map, string key, decimal cost, int tokensIn, int tokensOut, int cacheRead, int cacheWrite)
     {
         // CollectionsMarshal would avoid the double lookup, but a plain get/set keeps it simple; the
-        // map is keyed by a bounded set (agent / provider / model names, or days).
+        // map holds one entry per agent, provider, model name or day.
         map.TryGetValue(key, out var acc);
         acc.Add(cost, tokensIn, tokensOut, cacheRead, cacheWrite);
         map[key] = acc;

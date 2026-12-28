@@ -37,7 +37,7 @@ internal sealed class RunContinuation
     /// stopped because its context was full (resuming that conversation would fail the same way).</summary>
     internal sealed record Parked(string Folder, string? SessionId, bool ContextFull, DateTimeOffset At)
     {
-        /// <summary>What the run used, per model: a resumed session counts on from here (<see cref="CliModelUsage.Since"/>).</summary>
+        /// <summary>What the session had used when the run was kept: resumed, it counts on from here (<see cref="CliModelUsage.Of"/>).</summary>
         public IReadOnlyList<CliModelTokens> Used { get; init; } = [];
     }
 

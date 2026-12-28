@@ -188,4 +188,32 @@ public sealed class LlmTelemetryTests
         inTok.ShouldBeGreaterThan(0);
         mine[0].Status.ShouldBe(ActivityStatusCode.Ok);
     }
+
+    // The span names the model that ran, and cached prompt tokens are not counted as fresh ones.
+    [Fact]
+    public async Task RemoteAgent_SendAsync_RecordsTheModelAndTokenClassesTheRunnerReported()
+    {
+        const string model = "probe-remote-usage-model";
+        var mine = new List<Activity>();
+        using var listener = CollectActivities(mine, model);
+        var broker = new InProcessRemoteAgentBroker();
+        using var reg = broker.RegisterRunner("conn-1", new RunnerConnection(Guid.NewGuid(), "default", "member-1"));
+        broker.Dispatched += d => broker.CompleteFromServer(new RemoteExecResult(d.Request.Id, true, "done", null)
+        {
+            InputTokens = 1000, OutputTokens = 50, CacheReadTokens = 700, CacheWriteTokens = 200, ReasoningTokens = 20,
+            Models = [new ModelUsage("claude-opus-5-6", 1000, 50, 700, 200, 20)],
+        });
+        var client = new RemoteAgentLlmClient(broker, new ServiceCollection().BuildServiceProvider(), NullLogger<RemoteAgentLlmClient>.Instance);
+
+        using (AgentOs.SharedKernel.Identity.AmbientIdentity.Push("default", "member-1"))
+        {
+            await client.SendAsync(new LlmRequest("sys", "build X", model));
+        }
+
+        var span = mine.ShouldHaveSingleItem();
+        span.GetTagItem("gen_ai.response.model").ShouldBe("claude-opus-5-6");
+        span.GetTagItem("gen_ai.usage.input_tokens").ShouldBe(1000);
+        span.GetTagItem("gen_ai.usage.cache_read.input_tokens").ShouldBe(700);
+        span.GetTagItem("gen_ai.usage.cache_creation.input_tokens").ShouldBe(200);
+    }
 }

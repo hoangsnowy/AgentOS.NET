@@ -162,9 +162,12 @@ public sealed class PreviewReattachTests : IDisposable
     public async Task CapLog_PastTheLimit_KeepsOneOlderPart_AndTheAppAppendsToTheEmptiedLog()
     {
         var id = NewId();
+        // On Windows each line costs a process (ping is the only short sleep in cmd) and a busy computer starts only a few a
+        // second, so its lines are longer: the log passes its limit after some 15 of them instead of 95.
+        var filler = new string('x', 110);
         StartApp(id,
             "i=0; while [ $i -lt 3000 ]; do echo \"line $i of the app\"; i=$((i+1)); sleep 0.02; done",
-            "for /l %i in (1,1,3000) do @(echo line %i of the app& ping -n 1 -w 20 127.0.0.1 >nul)");
+            $"for /l %i in (1,1,3000) do @(echo line %i of the app {filler}& ping -n 1 -w 20 127.0.0.1 >nul)");
         var log = PreviewStore.LogPath(_root, id);
         (await WaitAsync(() => LogLength(log) > 2000)).ShouldBeTrue();
 

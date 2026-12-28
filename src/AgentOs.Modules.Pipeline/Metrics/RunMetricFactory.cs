@@ -32,6 +32,6 @@ public static class RunMetricFactory
             Timestamp: DateTimeOffset.UtcNow,
             CacheReadTokens: response.CacheReadTokens,
             CacheWriteTokens: response.CacheWriteTokens,
-            ReasoningTokens: response.ReasoningTokens);
+            ReasoningTokens: response.ReasoningTokens) { Models = response.Models };
     }
 }

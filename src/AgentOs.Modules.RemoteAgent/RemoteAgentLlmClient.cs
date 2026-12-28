@@ -174,36 +174,34 @@ public sealed class RemoteAgentLlmClient : ILlmClient
         // claiming a billed spend. The estimate is deliberately NOT folded into CostUsd.
         // A current runner sends the CLI's real usage (the whole agentic run: every tool turn, cache reads included);
         // only an older runner, or a CLI that reports none, falls back to the estimate.
-        var real = result.InputTokens is not null && result.OutputTokens is not null;
-        var inTok = real ? result.InputTokens!.Value : EstimateTokens(request.SystemPrompt) + EstimateTokens(request.UserPrompt);
-        var outTok = real ? result.OutputTokens!.Value : EstimateTokens(result.Content);
-        var (cacheRead, cacheWrite, reasoning) = real ? (result.CacheReadTokens ?? 0, result.CacheWriteTokens ?? 0, result.ReasoningTokens ?? 0) : (0, 0, 0);
+        var reported = RunnerUsage.Read(result);
+        var tokens = reported.Tokens
+            ?? new TokenUsage(EstimateTokens(request.SystemPrompt) + EstimateTokens(request.UserPrompt), EstimateTokens(result.Content));
         // The model that really ran: the CLI's own word, else the one asked for.
-        var models = RunnerModels.Clean(result.Models);
-        var ranOn = models.Count > 0 ? models[0].Model
-            : string.IsNullOrWhiteSpace(request.Model) ? ComputerDefaultModel : request.Model;
-        LlmTelemetry.RecordSuccess(activity, genAiSystem, request.Model, ranOn, inTok, outTok, 0m, stopwatch.Elapsed.TotalSeconds,
-            cacheRead, cacheWrite, reasoning, request.AgentRole);
+        var ranOn = reported.Model ?? (string.IsNullOrWhiteSpace(request.Model) ? ComputerDefaultModel : request.Model);
+        LlmTelemetry.RecordSuccess(activity, genAiSystem, request.Model, ranOn, tokens.Input, tokens.Output, 0m, stopwatch.Elapsed.TotalSeconds,
+            tokens.CacheRead, tokens.CacheWrite, tokens.Reasoning, request.AgentRole);
         _logger.LogInformation("[RemoteAgent] request {Id} handled by a remote agent ({Count} connected) on {Model}; {In}->{Out} tokens ({Kind}), 0 API cost.",
-            id, _broker.AgentCount, ranOn, inTok, outTok, real ? "reported by the CLI" : "estimated");
+            id, _broker.AgentCount, ranOn, tokens.Input, tokens.Output, reported.Tokens is null ? "estimated" : "reported by the CLI");
 
         var stored = uploads is null || sentBack.Count == 0 ? [] : await StoreUploadsAsync(target.TenantId, uploads, sentBack, id).ConfigureAwait(false);
 
-        if (real && models.Count > 0) { PublishModels(target.TenantId, amb?.SessionId, models, inTok, outTok); }
+        // Only what the CLI reported: an estimate, or the model that was merely asked for, is not stated as fact.
+        if (reported is { Model: { } model, Tokens: { } counted }) { PublishModel(target.TenantId, amb?.SessionId, model, reported.Split, counted); }
 
         return new LlmResponse(
             Content: result.Content,
-            InputTokens: inTok,
-            OutputTokens: outTok,
+            InputTokens: tokens.Input,
+            OutputTokens: tokens.Output,
             CostUsd: 0m,
             Latency: stopwatch.Elapsed,
             Model: ranOn,
             Provider: Provider)
         {
-            CacheReadTokens = cacheRead,
-            CacheWriteTokens = cacheWrite,
-            ReasoningTokens = reasoning,
-            Models = models.Count > 1 ? models : [],
+            CacheReadTokens = tokens.CacheRead,
+            CacheWriteTokens = tokens.CacheWrite,
+            ReasoningTokens = tokens.Reasoning,
+            Models = reported.Split,
             Uploaded = stored,
             // A run with hands may be continued (its reply asked for again): the runner keeps the folder of a run whose
             // reply looked unfinished for a short while, keyed by this request id. Answer-only runs keep nothing.
@@ -261,12 +259,12 @@ public sealed class RemoteAgentLlmClient : ILlmClient
 
     // One more line on the task's feed: the model that did the work and what it took. The member's own CLI decides the
     // model when the agent's profile picks none.
-    private void PublishModels(string tenantId, Guid? sessionId, IReadOnlyList<ModelUsage> models, int input, int output)
+    private void PublishModel(string tenantId, Guid? sessionId, string model, IReadOnlyList<ModelUsage> split, TokenUsage tokens)
     {
         if (sessionId is not { } id || _services.GetService<AgentOs.Domain.Sessions.ISessionRunFeed>() is not { } feed) { return; }
-        var helpers = models.Count == 1 ? string.Empty : $", with help from {string.Join(", ", models.Skip(1).Select(m => m.Model))}";
+        var helpers = split.Count == 0 ? string.Empty : $", with help from {string.Join(", ", split.Skip(1).Select(m => m.Model))}";
         feed.Publish(new AgentOs.Domain.Sessions.SessionRunEvent(tenantId, id, AgentOs.Domain.Sessions.SessionRunEventKind.Step,
-            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Ran on {models[0].Model}{helpers} — {input:N0} tokens in, {output:N0} out."),
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Ran on {model}{helpers} — {tokens.Input:N0} tokens in, {tokens.Output:N0} out."),
             DateTimeOffset.UtcNow));
     }
 

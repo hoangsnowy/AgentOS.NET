@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain.Llm;
 using AgentOs.Modules.Llm;
+using AgentOs.Modules.Pipeline.Agents;
+using AgentOs.Modules.Pipeline.Metrics;
 using AgentOs.Modules.Pipeline.Persistence;
 using AgentOs.Modules.Pipeline.Persistence.Repositories;
 using AgentOs.SharedKernel.Identity;
@@ -41,15 +43,17 @@ public sealed class AgentRunMetricsTests
     [Fact]
     public async Task Observed_RecordsASuccessfulCall()
     {
+        ModelUsage[] split = [new("claude-sonnet-4-6", 1000, 200, 100), new("claude-haiku-5-5", 200, 100)];
         var inner = Substitute.For<ILlmClient>();
         inner.Provider.Returns("RemoteAgent");
         inner.SendAsync(Arg.Any<LlmRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new LlmResponse("ok", 1200, 300, 0m, TimeSpan.FromSeconds(42), "claude-sonnet-4-6", "RemoteAgent") { CacheReadTokens = 100 });
+            .Returns(new LlmResponse("ok", 1200, 300, 0m, TimeSpan.FromSeconds(42), "claude-sonnet-4-6", "RemoteAgent") { CacheReadTokens = 100, Models = split });
         using var scope = LlmCallScope.Begin();
 
         await new ObservedLlmClient(inner, scope).SendAsync(Req());
 
         var call = scope.Calls.ShouldHaveSingleItem();
+        call.Models.ShouldBe(split);
         call.AgentRole.ShouldBe("Reviewer");
         call.InputTokens.ShouldBe(1200);
         call.CacheReadTokens.ShouldBe(100);
@@ -101,6 +105,51 @@ public sealed class AgentRunMetricsTests
 
         ShouldCountEachModel(sum);
         (await read.RunMetrics.IgnoreQueryFilters().Where(m => m.TokensIn == 100).SingleAsync()).ModelUsage.ShouldBeNull();   // one model: no split stored
+    }
+
+    // A Workflow or pipeline run takes another way to the same table: LlmResponse → AgentMetrics → RunMetric → SaveAsync.
+    [Fact]
+    public async Task SaveRun_OnTwoModels_KeepsTheSplitFromTheResponseToTheTable()
+    {
+        var options = new DbContextOptionsBuilder<PipelineDbContext>().UseInMemoryDatabase($"agentrun-{Guid.NewGuid()}").Options;
+        var now = DateTimeOffset.UtcNow;
+        var (two, one) = (TwoModels(now), OneModel(now));
+        LlmResponse Response(LlmCallRecord c) => new("x", c.InputTokens, c.OutputTokens, c.CostUsd, c.Latency, c.Model, c.Provider)
+        {
+            CacheReadTokens = c.CacheReadTokens, CacheWriteTokens = c.CacheWriteTokens, Models = c.Models,
+        };
+        MetricsMapper.From(Response(two)).Models.ShouldBe(two.Models);
+        System.Text.Json.JsonSerializer.Serialize(MetricsMapper.From(Response(two))).ShouldNotContain("Models");   // not in the stored result or the API
+        var runId = Guid.NewGuid();
+        var result = new AgentOs.Domain.Pipeline.PipelineResult(new AgentOs.Domain.Pipeline.UserStory("s", 1, "en"), null!, null!, null!, [],
+            AgentOs.Domain.Pipeline.PipelineStatus.Done, AgentOs.Domain.AgentMetrics.Empty);
+        await using (var db = new PipelineDbContext(options, new FixedTenant("t1")))
+        {
+            await new PipelineRunRepository(db, new FixedTenant("t1")).SaveAsync(new PipelineRunRecord(runId, result,
+                [RunMetricFactory.From(Response(two), "Coding", true, null), RunMetricFactory.From(Response(one), "Coding", true, null)], now, now));
+        }
+
+        await using var read = new PipelineDbContext(options, new FixedTenant("t1"));
+        var repo = new PipelineRunRepository(read, new FixedTenant("t1"));
+        ShouldCountEachModel(await repo.GetCostSummaryForTenantAsync("t1"));
+        (await repo.GetAsync(runId)).ShouldNotBeNull().Metrics.Select(m => m.Models.Count).ShouldBe([2, 0]);
+    }
+
+    // Two absurd reports in one run: the sum passes the 32-bit column, and the run is still stored.
+    [Fact]
+    public async Task SaveAgentRun_TotalsPastTheColumn_AreCapped_NotLost()
+    {
+        var options = new DbContextOptionsBuilder<PipelineDbContext>().UseInMemoryDatabase($"agentrun-{Guid.NewGuid()}").Options;
+        var now = DateTimeOffset.UtcNow;
+        await using var db = new PipelineDbContext(options, new FixedTenant("t1"));
+        var huge = OneModel(now) with { InputTokens = int.MaxValue, OutputTokens = int.MaxValue };
+
+        await new PipelineRunRepository(db, new FixedTenant("t1")).SaveAgentRunAsync(
+            new AgentRunRecord(Guid.NewGuid(), "Coding · #15", "Coding", true, now, now, [huge, huge]), "t1");
+
+        var run = await db.PipelineRuns.IgnoreQueryFilters().SingleAsync();
+        run.TotalTokensIn.ShouldBe(int.MaxValue);
+        run.TotalTokensOut.ShouldBe(int.MaxValue);
     }
 
     internal static LlmCallRecord TwoModels(DateTimeOffset at) =>

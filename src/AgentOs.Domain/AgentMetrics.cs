@@ -33,6 +33,11 @@ public sealed record AgentMetrics(
     /// <summary>Reasoning / thinking tokens — a subset of <see cref="OutputTokens"/>.</summary>
     public int ReasoningTokens { get; init; }
 
+    /// <summary>The split per model when the call ran on more than one (<see cref="Llm.LlmResponse.Models"/>); else empty. It is on
+    /// its way to the metrics table: not part of the stored result or the API.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public System.Collections.Generic.IReadOnlyList<Llm.ModelUsage> Models { get; init; } = [];
+
     /// <summary>Sum of two metrics (accumulated for the pipeline result aggregate).</summary>
     public AgentMetrics Add(AgentMetrics other)
     {

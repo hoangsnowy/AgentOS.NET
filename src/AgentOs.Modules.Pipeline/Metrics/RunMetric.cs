@@ -38,4 +38,8 @@ public sealed record RunMetric(
     DateTimeOffset Timestamp,
     int CacheReadTokens = 0,
     int CacheWriteTokens = 0,
-    int ReasoningTokens = 0);
+    int ReasoningTokens = 0)
+{
+    /// <summary>The split per model when the call ran on more than one (<see cref="AgentOs.Domain.Llm.LlmResponse.Models"/>); else empty.</summary>
+    public System.Collections.Generic.IReadOnlyList<AgentOs.Domain.Llm.ModelUsage> Models { get; init; } = [];
+}

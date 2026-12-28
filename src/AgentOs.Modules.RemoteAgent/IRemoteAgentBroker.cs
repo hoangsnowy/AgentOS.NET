@@ -82,7 +82,7 @@ public sealed record RemoteExecResult(string Id, bool Ok, string Content, string
     public int? ReasoningTokens { get; init; }
 
     /// <summary>The models that did the work, the main one first, with what each used; null = not reported (an older runner,
-    /// or a CLI that doesn't say). Read it through <see cref="RunnerModels.Clean"/>.</summary>
+    /// or a CLI that doesn't say). Read it through <see cref="RunnerUsage.Read"/>.</summary>
     public System.Collections.Generic.IReadOnlyList<AgentOs.Domain.Llm.ModelUsage>? Models { get; init; }
 
     /// <summary>True only when the runner continued the earlier run this request resumed (<see cref="RemoteExecRequest.ResumeOf"/>):
