@@ -66,6 +66,27 @@ public sealed class CostSummaryTests
             .SaveAsync(new PipelineRunRecord(runId, result, metrics, ts, ts));
     }
 
+    // The lab passed 1.7 billion input tokens in ten weeks: agentic runs re-read their context every turn.
+    [Fact]
+    public async Task GetCostSummary_MoreThanTwoBillionTokens_AddsUpInFull()
+    {
+        var options = NewOptions();
+        var now = DateTimeOffset.UtcNow;
+        await SeedAsync(options, "t1", now,
+            ("Coding", "RemoteAgent", "claude-opus-5-6", 2_000_000_000, 1_500_000_000, 0m),
+            ("Coding", "RemoteAgent", "claude-opus-5-6", 2_000_000_000, 1_500_000_000, 0m));
+
+        await using var db = new PipelineDbContext(options, new FixedTenant("x"));
+        var sum = await new PipelineRunRepository(db, new FixedTenant("x")).GetCostSummaryForTenantAsync("t1");
+
+        sum.TotalTokensIn.ShouldBe(4_000_000_000L);
+        sum.TotalTokensOut.ShouldBe(3_000_000_000L);
+        sum.ByAgent.ShouldHaveSingleItem().TokensIn.ShouldBe(4_000_000_000L);
+        sum.ByModel.ShouldHaveSingleItem().TokensOut.ShouldBe(3_000_000_000L);
+        sum.ByDay.ShouldHaveSingleItem().TokensIn.ShouldBe(4_000_000_000L);
+        AgentOs.Modules.Pipeline.Cost.CostCsv.ToCsv(sum).ShouldContain("total,,0,4000000000,3000000000,2");
+    }
+
     [Fact]
     public async Task GetCostSummary_GroupsByAgentProviderModel_AndComputesTotals()
     {

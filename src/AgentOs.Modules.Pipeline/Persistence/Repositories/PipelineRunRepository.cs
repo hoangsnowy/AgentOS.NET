@@ -438,8 +438,8 @@ internal sealed class PipelineRunRepository(
     private struct Acc
     {
         public decimal CostUsd;
-        public int TokensIn;
-        public int TokensOut;
+        public long TokensIn;
+        public long TokensOut;
         public long CacheReadTokens;
         public long CacheWriteTokens;
         public int Calls;
@@ -475,8 +475,8 @@ internal sealed class PipelineRunRepository(
         var totalsSql = $"""
             SELECT
                 COALESCE(SUM("CostUsd"), 0)   AS CostUsd,
-                COALESCE(SUM("TokensIn"), 0)::int  AS TokensIn,
-                COALESCE(SUM("TokensOut"), 0)::int AS TokensOut,
+                COALESCE(SUM("TokensIn"), 0)::bigint  AS TokensIn,
+                COALESCE(SUM("TokensOut"), 0)::bigint AS TokensOut,
                 COALESCE(SUM("CacheReadTokens"), 0)::bigint  AS CacheReadTokens,
                 COALESCE(SUM("CacheWriteTokens"), 0)::bigint AS CacheWriteTokens,
                 COUNT(*)::int                 AS Calls,
@@ -514,8 +514,8 @@ internal sealed class PipelineRunRepository(
             SELECT
                 "{column}"          AS Key,
                 SUM("CostUsd")      AS CostUsd,
-                SUM("TokensIn")::int  AS TokensIn,
-                SUM("TokensOut")::int AS TokensOut,
+                SUM("TokensIn")::bigint  AS TokensIn,
+                SUM("TokensOut")::bigint AS TokensOut,
                 SUM("CacheReadTokens")::bigint  AS CacheReadTokens,
                 SUM("CacheWriteTokens")::bigint AS CacheWriteTokens,
                 COUNT(*)::int       AS Calls
@@ -537,8 +537,8 @@ internal sealed class PipelineRunRepository(
             SELECT
                 to_char("TimestampUtc" AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS Key,
                 SUM("CostUsd")      AS CostUsd,
-                SUM("TokensIn")::int  AS TokensIn,
-                SUM("TokensOut")::int AS TokensOut,
+                SUM("TokensIn")::bigint  AS TokensIn,
+                SUM("TokensOut")::bigint AS TokensOut,
                 SUM("CacheReadTokens")::bigint  AS CacheReadTokens,
                 SUM("CacheWriteTokens")::bigint AS CacheWriteTokens,
                 COUNT(*)::int       AS Calls
@@ -555,8 +555,8 @@ internal sealed class PipelineRunRepository(
     private sealed class TotalsRow
     {
         public decimal CostUsd { get; init; }
-        public int TokensIn { get; init; }
-        public int TokensOut { get; init; }
+        public long TokensIn { get; init; }
+        public long TokensOut { get; init; }
         public long CacheReadTokens { get; init; }
         public long CacheWriteTokens { get; init; }
         public int Calls { get; init; }
@@ -567,8 +567,8 @@ internal sealed class PipelineRunRepository(
     {
         public string Key { get; init; } = string.Empty;
         public decimal CostUsd { get; init; }
-        public int TokensIn { get; init; }
-        public int TokensOut { get; init; }
+        public long TokensIn { get; init; }
+        public long TokensOut { get; init; }
         public long CacheReadTokens { get; init; }
         public long CacheWriteTokens { get; init; }
         public int Calls { get; init; }
