@@ -504,7 +504,7 @@ static async Task<AgentOs.RemoteAgent.RunnerReply> RunLlmAsync(RemoteExecRequest
                     var now = DateTimeOffset.UtcNow;
                     toolCalls.Observe(ev, now);
                     if (ev.Model is { } model && (mainModels.Count == 0 || mainModels[^1] != model)) { mainModels.Add(model); }
-                    if (ev.Final is { } result) { final = result; }
+                    if (ev.Final is { } result) { final = AgentOs.RemoteAgent.RunContinuation.Latest(final, result); }
                     else if (raw.Length < 64 * 1024) { raw.AppendLine(line); }
                     if (ev.Step is { } step && step != lastStep)
                     {

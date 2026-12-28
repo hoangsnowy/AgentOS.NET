@@ -93,6 +93,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Fixed
 
+- **A run keeps the answer it gave.** When a helper agent finished in the background after the answer, the CLI's closing
+  small talk replaced it, and the run was asked for its answer again.
 - **A closed pull request ends the work on it.** After a person closed a task's pull request, the next request to the AI
   still pushed to its branch, and the Reviewer and Testing agents commented there. Now that request starts over on a new
   branch with a new pull request, and Autopilot stops a finished task whose pull request was closed and says why.

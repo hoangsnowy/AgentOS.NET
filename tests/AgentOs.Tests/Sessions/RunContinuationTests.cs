@@ -214,6 +214,39 @@ public sealed class RunContinuationTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    // ── Two results in one run (a helper finished in the background) ───────────────────────────
+
+    private static CliProgress.Result Result(string text, bool error = false, string session = "s1") =>
+        new(error, text, null, null) { SessionId = session, Subtype = error ? "error_during_execution" : "success" };
+
+    [Fact]
+    public void Latest_SmallTalkAfterTheAnswer_KeepsTheAnswer_AndTheLaterFigures()
+    {
+        const string answer = "{\"branch\":\"issue-7-ai-fix\",\"summary\":\"Done.\"}";
+        var last = Result("The helper is done. Nothing to add.") with { CostUsd = 0.5m };
+
+        var outcome = RunContinuation.Latest(RunContinuation.Latest(null, Result(answer) with { CostUsd = 0.4m }), last);
+
+        outcome.ShouldBe(last with { Text = answer });
+        RunContinuation.LooksUnfinished(outcome.Text).ShouldBeFalse();   // so nobody asks for it again
+    }
+
+    [Theory]
+    [InlineData("Working on it.", "{\"ok\":true}", "{\"ok\":true}")]           // the answer came last
+    [InlineData("{\"ok\":false}", "{\"ok\":true}", "{\"ok\":true}")]            // a corrected answer
+    [InlineData("Part one.", "Part two.", "Part two.")]                          // plain text: as before
+    public void Latest_OtherwiseTheLastResultCounts(string first, string second, string expected) =>
+        RunContinuation.Latest(Result(first), Result(second)).Text.ShouldBe(expected);
+
+    [Fact]
+    public void Latest_AnErrorIsNeverHiddenByAnEarlierAnswer_NorRepairedByOne()
+    {
+        var failed = Result("API Error", error: true);
+
+        RunContinuation.Latest(Result("{\"ok\":true}"), failed).ShouldBe(failed);
+        RunContinuation.Latest(Result("{\"half\":1}", error: true), Result("Done.")).Text.ShouldBe("Done.");
+    }
+
     // ── RemoteAgentLlmClient ───────────────────────────────────────────────────────────────────
 
     [Fact]
