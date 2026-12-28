@@ -106,7 +106,7 @@ public sealed class BoardTaskService(
 
     /// <summary>
     /// Start (or restart) a task. With <paramref name="changeRequest"/> it is a follow-up: each repo that already has a
-    /// pull request continues on its branch. Returns once the work is under way; the run reports on the session feed.
+    /// pull request continues on its branch, unless that pull request was closed (<see cref="ClosedPullRequests"/>). Returns once the work is under way; the run reports on the session feed.
     /// </summary>
     public async Task<TaskStart> StartAsync(string tenantId, Guid sessionId, string? changeRequest = null, string? cliProfile = null,
         CancellationToken ct = default) =>
@@ -152,6 +152,14 @@ public sealed class BoardTaskService(
             foreach (var c in children.Where(c => !string.IsNullOrEmpty(c.PrUrl)))
             {
                 await AgentOs.Domain.Memory.ProjectMemory.RecordLessonAsync(memory, tenantId, $"{c.Owner}/{c.Repo}", c.PrUrl, change, ct).ConfigureAwait(false);
+            }
+        }
+        if (change is not null)
+        {
+            foreach (var number in await ClosedPullRequests.ForgetAsync(scope.ServiceProvider.GetRequiredService<IPrCreationService>(), sessions, tenantId, children,
+                c => RepoDescriptor(board, tenantId, c.Owner, c.Repo, c.DefaultBranch, pat), ct).ConfigureAwait(false))
+            {
+                feed.Publish(new SessionRunEvent(tenantId, session.Id, SessionRunEventKind.Step, ClosedPullRequests.StartsOver(number), DateTimeOffset.UtcNow));
             }
         }
         if (change is null)

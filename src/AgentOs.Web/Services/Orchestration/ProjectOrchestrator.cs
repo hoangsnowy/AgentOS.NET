@@ -230,7 +230,13 @@ public sealed partial class ProjectOrchestrator(
                 {
                     var desc = BoardTaskService.RepoDescriptor(board, tenant, r.Owner, r.Repo, r.DefaultBranch, pat);
                     var number = PrNumber(r.PrUrl)!.Value;
-                    if (s.Status == "Done" && await prs.GetStateAsync(desc, number, ct).ConfigureAwait(false) == PrState.Merged)
+                    var state = s.Status == "Done" ? await prs.GetStateAsync(desc, number, ct).ConfigureAwait(false) : PrState.Unknown;
+                    if (state == PrState.Closed)
+                    {
+                        log.Add(tenant, board.Id, await ClosedPullRequests.SettleAsync(sessionsRepo, s, r, number, sessions, ct).ConfigureAwait(false));
+                        continue;
+                    }
+                    if (state == PrState.Merged)
                     {
                         await sessionsRepo.UpdateRepoRunResultAsync(tenant, r.Id, "Merged", r.BranchName, r.PrUrl, null, ct).ConfigureAwait(false);
                         await sessionsRepo.RecomputeSessionStatusForTenantAsync(tenant, s.Id, ct).ConfigureAwait(false);

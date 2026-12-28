@@ -141,6 +141,22 @@ public sealed class TicketWorkflowTests
         steps.CodeRequests[1]!.ShouldContain("Merge origin/main");
     }
 
+    // A person closed it while its checks ran: no more fix rounds, reviews or tests on it.
+    [Fact]
+    public async Task ClosedPullRequest_StopsTheFlow_AndSaysWhy()
+    {
+        var steps = new ScriptedSteps();
+        steps.Checks.Enqueue((PrChecksState.Pending, PrMergeState.Clean));
+        steps.Checks.Enqueue((PrChecksState.Failed, PrMergeState.Closed));
+
+        var flow = await Run(steps);
+
+        flow.Stage.ShouldBe(TicketStage.Stopped);
+        flow.Reason.ShouldNotBeNull().ShouldContain("#50 was closed without merging");
+        steps.CodeRequests.Count.ShouldBe(1);
+        steps.Merges.ShouldBe(0);
+    }
+
     [Fact]
     public async Task BehindItsBase_IsUpdated_ThenGoesOn()
     {

@@ -294,6 +294,10 @@ public static class TicketWorkflow
                     var (checks, merge) = await steps.PrStateAsync(f, c, ct).ConfigureAwait(false);
                     states.Add((c, checks, merge));
                 }
+                if (states.Find(s => s.Merge == PrMergeState.Closed) is { Change.Pr: { } closed })
+                {
+                    return f.Stop(BoardTasks.ClosedPullRequests.BlockedReason(closed));
+                }
                 if (states.Find(s => s.Merge == PrMergeState.Conflicts) is { Change: { } conflicted })
                 {
                     return f.SendBack("Conflicts with its base",

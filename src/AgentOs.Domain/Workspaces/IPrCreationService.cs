@@ -38,6 +38,8 @@ public enum PrMergeState
     Behind,
     /// <summary>It conflicts with its base.</summary>
     Conflicts,
+    /// <summary>It was closed without merging: nothing on it can go further.</summary>
+    Closed,
 }
 
 /// <summary>Where an opened pull request stands now (<see cref="IPrCreationService.GetStateAsync"/>).</summary>

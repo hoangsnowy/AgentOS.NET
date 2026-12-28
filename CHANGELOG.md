@@ -93,6 +93,9 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Fixed
 
+- **A closed pull request ends the work on it.** After a person closed a task's pull request, the next request to the AI
+  still pushed to its branch, and the Reviewer and Testing agents commented there. Now that request starts over on a new
+  branch with a new pull request, and Autopilot stops a finished task whose pull request was closed and says why.
 - **Autopilot reads commit statuses as well as check runs.** A project whose checks report only as statuses (Jenkins, a
   script on your own computer) looked like it had no checks, so its changes were never reviewed, tested or merged.
 - **Agents can open the test data a computer offers them** (`REMOTE_AGENT_DATA`). Newer Claude Code versions refuse
