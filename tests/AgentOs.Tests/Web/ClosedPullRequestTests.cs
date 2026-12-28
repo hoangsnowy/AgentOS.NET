@@ -135,7 +135,7 @@ public sealed class ClosedPullRequestTests
         var options = new DbContextOptionsBuilder<SessionsDbContext>().UseInMemoryDatabase($"closed-pr-{Guid.NewGuid()}").Options;
         await using var db = new SessionsDbContext(options);
         var at = DateTimeOffset.UtcNow;
-        var task = new RemoteSessionEntity { Id = Task94, TenantId = Tenant, WorkspaceId = Board, IssueNumber = 94, RepoOwner = "o", RepoName = "r", Title = "#94 x", Status = "Done", CreatedAtUtc = at.AddDays(-3) };
+        var task = new RemoteSessionEntity { Id = Task94, TenantId = Tenant, WorkspaceId = Board, IssueNumber = 94, RepoOwner = "o", RepoName = "r", Title = "#94 x", Status = "Done", CreatedAtUtc = at.AddDays(-3), PrUrl = "https://github.com/o/r/pull/99" };
         var newer = new RemoteSessionEntity { Id = Guid.NewGuid(), TenantId = Tenant, WorkspaceId = Board, IssueNumber = 94, RepoOwner = "o", RepoName = "r", Title = "#94 x", Status = "Running", CreatedAtUtc = at };
         var repo = Repo("Reviewed");
         db.Sessions.Add(task);
