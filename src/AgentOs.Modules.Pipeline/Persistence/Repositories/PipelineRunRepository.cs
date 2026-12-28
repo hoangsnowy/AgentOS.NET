@@ -88,6 +88,7 @@ internal sealed class PipelineRunRepository(
         {
             Id = record.Id,
             TenantId = tenantId,
+            SessionId = record.SessionId,
             UserStoryText = record.Label,
             Status = record.Success ? "Completed" : "Failed",
             TotalCostUsd = record.Calls.Sum(c => c.CostUsd),
@@ -126,6 +127,25 @@ internal sealed class PipelineRunRepository(
         }
         db.PipelineRuns.Add(entity);
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AgentTaskWork>> GetAgentWorkForTenantAsync(
+        string tenantId, string agent, IReadOnlyCollection<Guid> sessionIds, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agent);
+        ArgumentNullException.ThrowIfNull(sessionIds);
+        if (sessionIds.Count == 0) { return []; }
+        // Tenant-explicit on both tables: a Blazor circuit has no ITenantContext for the global filter to read.
+        var rows = await (
+            from r in db.PipelineRuns.IgnoreQueryFilters().AsNoTracking()
+            join m in db.RunMetrics.IgnoreQueryFilters().AsNoTracking() on r.Id equals m.RunId
+            where r.TenantId == tenantId && m.TenantId == tenantId && r.SessionId != null && sessionIds.Contains(r.SessionId.Value)
+                && m.AgentName == agent && m.Success
+            group m by new { r.SessionId, m.Model } into g
+            select new { g.Key.SessionId, g.Key.Model, Output = g.Sum(m => (long)m.TokensOut), Latency = g.Sum(m => m.LatencyMs) })
+            .ToListAsync(ct).ConfigureAwait(false);
+        return [.. rows.Select(r => new AgentTaskWork(r.SessionId!.Value, r.Model, r.Output, r.Latency))];
     }
 
     public async Task<PipelineRunRecord?> GetAsync(Guid id, CancellationToken ct = default)
