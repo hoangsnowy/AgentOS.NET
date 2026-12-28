@@ -61,7 +61,7 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.1" />
 
     <!-- Phase 8.4b — encrypt app_config values at rest -->
-    <PackageVersion Include="Microsoft.AspNetCore.DataProtection.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.DataProtection.Abstractions" Version="11.0.1" />
     <!-- Durable, shared DataProtection key ring (persisted to Postgres) so encrypted tenant secrets +
          auth/OIDC cookies survive restart/scale and decrypt across the Api + Web hosts. -->
     <PackageVersion Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="11.0.1" />
