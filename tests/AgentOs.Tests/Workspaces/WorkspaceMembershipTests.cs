@@ -5,12 +5,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Modules.Workspaces.Access;
 using AgentOs.Modules.Workspaces.Persistence;
 using AgentOs.Modules.Workspaces.Persistence.Entities;
 using AgentOs.SharedKernel.Identity;
 using Microsoft.EntityFrameworkCore;
+using NSubstitute;
 using Shouldly;
 using Xunit;
 
@@ -100,7 +102,9 @@ public sealed class WorkspaceMembershipTests
     {
         var store = await StoreAsync(kind);
         await store.SetAsync("acme", BoardA, "u1", "developer", null, TestContext.Current.CancellationToken);
-        var access = new WorkspaceAccess(store);
+        var boards = Substitute.For<IWorkspaceRepository>();
+        boards.GetForTenantAsync("acme", BoardA, Arg.Any<CancellationToken>()).Returns(new WorkspaceEntity { Id = BoardA, TenantId = "acme" });
+        var access = new WorkspaceAccess(store, boards);
 
         // In acme the board is restricted: u1 (member) may run agents there, u2 (tenant developer, no membership) can't see it.
         (await access.ForUserAsync("acme", ["viewer"], "u1", TestContext.Current.CancellationToken)).Can(BoardA, Permission.RunAgents).ShouldBeTrue();
@@ -109,6 +113,11 @@ public sealed class WorkspaceMembershipTests
         var other = await access.ForUserAsync("globex", ["viewer"], "u1", TestContext.Current.CancellationToken);
         other.IsRestricted(BoardA).ShouldBeFalse();
         other.Can(BoardA, Permission.RunAgents).ShouldBeFalse();
+        // …and the board itself isn't globex's. That an id is unrestricted there must not be taken for "an open board".
+        (await access.ExistsAsync("acme", BoardA, TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await access.ExistsAsync("globex", BoardA, TestContext.Current.CancellationToken)).ShouldBeFalse();
+        (await access.ExistsAsync("", BoardA, TestContext.Current.CancellationToken)).ShouldBeFalse();
+        (await access.ExistsAsync("acme", Guid.Empty, TestContext.Current.CancellationToken)).ShouldBeFalse();
         // A malformed sign-in (no tenant) reads nothing.
         (await access.ForUserAsync("", ["admin"], "u1", TestContext.Current.CancellationToken)).IsRestricted(BoardA).ShouldBeFalse();
     }

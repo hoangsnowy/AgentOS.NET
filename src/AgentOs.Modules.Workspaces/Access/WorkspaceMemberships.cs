@@ -34,8 +34,12 @@ public interface IWorkspaceMembershipStore
     Task<bool> RemoveAsync(string tenantId, Guid workspaceId, string userId, CancellationToken ct = default);
 }
 
-internal sealed class WorkspaceAccess(IWorkspaceMembershipStore store) : IWorkspaceAccess
+internal sealed class WorkspaceAccess(IWorkspaceMembershipStore store, IWorkspaceRepository boards) : IWorkspaceAccess
 {
+    public async Task<bool> ExistsAsync(string tenantId, Guid workspaceId, CancellationToken ct = default) =>
+        !string.IsNullOrWhiteSpace(tenantId) && workspaceId != Guid.Empty
+        && await boards.GetForTenantAsync(tenantId, workspaceId, ct).ConfigureAwait(false) is not null;
+
     public async Task<WorkspaceAccessMap> ForUserAsync(string tenantId, IEnumerable<string> roles, string? userId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(roles);
