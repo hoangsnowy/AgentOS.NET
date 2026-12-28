@@ -166,6 +166,23 @@ the screen never queues behind Autopilot's coding. Specialist answers get the *A
 `gpt-4.1`) runs as `REMOTE_AGENT_CLAUDE_FALLBACK_MODEL` (default `sonnet`; empty = the CLI's own default) instead of
 silently becoming the machine's default model.
 
+### Checks without GitHub Actions
+
+Autopilot reviews, tests and merges a change only after its checks are green. When a private repository has no Actions
+minutes left (or Actions is switched off), run the project's checks on your own computer and report each one as a
+[commit status](https://docs.github.com/rest/commits/statuses) on the pull request's latest commit:
+
+```bash
+gh api repos/<owner>/<repo>/statuses/<sha> -f state=pending -f context=local/backend   # all of them first, before any runs
+gh api repos/<owner>/<repo>/statuses/<sha> -f state=success -f context=local/backend -f description="1,066 tests passed"
+gh api repos/<owner>/<repo>/statuses/<sha> -f state=failure -f context=local/backend \
+  -f description="2 tests failed" -f target_url=<link to a pull request comment with the end of the log>
+```
+
+Set every status to `pending` before the first one finishes: Autopilot goes on as soon as all the ones it sees are green.
+A failed one goes back to the Coding agent with its description and link. Check runs already on that commit still count,
+so a job GitHub refused to start keeps it red until the branch gets a new commit.
+
 ### Try the app on the lab
 
 With the runner paired, Board → VNChessAcademy → **Try the app** on a repository runs its latest default branch on

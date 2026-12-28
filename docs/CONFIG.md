@@ -220,6 +220,10 @@ The three `TicketFiles:*` limits are declared by the Sessions module (`TicketFil
 *Files for the AI* panel on this page; they are read on every upload (desktop and `PUT /workspaces/{boardId}/tickets/{n}/files/{path}`),
 so lowering one never deletes stored files — a run still carries at most 512 MB, whatever the limits say.
 
+Checks are GitHub check runs **and commit statuses** on the change's latest commit, so any tool that reports either way counts
+(a CI server, or a script on your own computer when GitHub Actions is off — see [LAB.md](LAB.md)). With nothing reported,
+Autopilot waits.
+
 Fixed rules (not settings): *Build and merge* merges a change only when its checks are green and its ticket flow's
 gates passed — by default the Reviewer agent approved it and the Testing agent passed it, which needs the member's
 computer connected. When that computer's

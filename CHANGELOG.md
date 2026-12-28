@@ -91,6 +91,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Fixed
 
+- **Autopilot reads commit statuses as well as check runs.** A project whose checks report only as statuses (Jenkins, a
+  script on your own computer) looked like it had no checks, so its changes were never reviewed, tested or merged.
 - **Agents can open the test data a computer offers them** (`REMOTE_AGENT_DATA`). Newer Claude Code versions refuse
   reads outside the run folder, so the runner now adds a read-only rule for exactly those folders and files.
 - **Prices for Claude Opus 5.6, Sonnet 5.6 and Fable 5.2.** They were missing from the price table, so a run on them
