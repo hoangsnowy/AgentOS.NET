@@ -180,7 +180,8 @@ public sealed partial class GitHubPrCreationService : IPrCreationService
         {
             var client = _clients(workspace.AccessToken, workspace.Host);
             var pr = await client.PullRequest.Get(workspace.Owner, workspace.Repo, number).ConfigureAwait(false);
-            return MergeStateOf(pr.Mergeable, pr.MergeableState?.Value);
+            // GitHub still answers "mergeable" for a pull request a person closed.
+            return pr.State.Value == ItemState.Closed && !pr.Merged ? PrMergeState.Closed : MergeStateOf(pr.Mergeable, pr.MergeableState?.Value);
         }
         catch (Exception ex) when (ex is ApiException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {

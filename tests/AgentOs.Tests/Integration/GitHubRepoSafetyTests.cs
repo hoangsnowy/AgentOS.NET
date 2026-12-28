@@ -275,6 +275,19 @@ public sealed class GitHubRepoSafetyTests
         await Client.Git.Reference.DidNotReceiveWithAnyArgs().Delete(default!, default!, default!);
     }
 
+    // GitHub keeps answering "mergeable" for a pull request a person closed.
+    [Theory]
+    [InlineData("closed", "null", PrMergeState.Closed)]
+    [InlineData("closed", "\"2026-12-06T13:20:00Z\"", PrMergeState.Clean)]   // merged, not refused
+    [InlineData("open", "null", PrMergeState.Clean)]
+    public async Task GetMergeState_AClosedPullRequest_IsNotMergeable(string state, string mergedAt, PrMergeState expected)
+    {
+        var pr = Model<PullRequest>($$"""{"number":5,"state":"{{state}}","merged_at":{{mergedAt}},"mergeable":true,"mergeable_state":"clean","head":{"ref":"b","sha":"abc"},"base":{"ref":"main","sha":"def"}}""");
+        Client.PullRequest.Get(Owner, Repo, 5).Returns(pr);
+
+        (await Service().GetMergeStateAsync(Workspace(), 5)).ShouldBe(expected);
+    }
+
     [Fact]
     public async Task Merge_ADraft_IsMarkedReadyFirst()
     {

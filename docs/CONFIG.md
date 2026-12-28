@@ -261,7 +261,7 @@ other ticket is read). A comment counts as an **answer** when it is a maintainer
 AgentOS.NET's own signed comments and bots never — the same rules as above) and was written after the task became
 Blocked (`sessions.sessions.BlockedAtUtc`, stamped by the status roll-up on the transition; a task already blocked when
 that column appeared counts answers only from the first pass that sees it) and after the last answer acted on (`TicketAnswerAtUtc`). The task is then sent
-back to the Coding agent exactly as *Ask for changes* does — same branch and pull request, one more fix round counted,
+back to the Coding agent exactly as *Ask for changes* does — same branch and pull request (a new branch when a person closed that pull request), one more fix round counted,
 no new automatic rounds granted — with *"The project's maintainer answered on the ticket: …"* (the comments newest last,
 ≈8k characters at most, fenced as untrusted text like any requested change), and the Autopilot activity says so. The
 answer's time is stored **before** the run starts, so each answer resumes a task at most once, across restarts. Nothing
