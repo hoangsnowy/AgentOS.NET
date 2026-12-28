@@ -441,6 +441,10 @@ button.ghost:hover { background: linear-gradient(180deg, var(--bg-3), var(--bg-s
 .seg-btn.on { background: var(--accent); color: var(--txt-on-accent); }
 .ins-empty-cta { margin-top: var(--space-3); }
 .ins-note { font-size: var(--fs-xs); margin: var(--space-2) 0 0; }
+/* A table with more columns than a phone has room for scrolls inside its panel (keyboard too: it is focusable). */
+.ins-table { overflow-x: auto; margin-top: var(--space-2); }
+.ins-table td:first-child { white-space: nowrap; }
+.ins-table:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
 .ins-progress { height: 8px; background: var(--bg-3); border-radius: 999px; overflow: hidden; margin-top: var(--space-2); }
 .ins-progress-fill { height: 100%; background: var(--accent); border-radius: 999px;
@@ -1596,7 +1600,7 @@ select {
 }
 .appwin-body > .page-head { padding: 14px 18px 4px; margin-bottom: 6px; }
 .appwin-body > .card,
-.appwin-body > .panel { margin: 8px 14px; }
+.appwin-body > .panel, .appwin-body > .metrics, .appwin-body > .ins-grid { margin: 8px 14px; }
 .appwin-body > .home-kpis { margin: 8px 14px; }
 .appwin-body > .desktop { padding-top: 14px; }
 /* Canvas pages (orchestration) take the full appwin body. */

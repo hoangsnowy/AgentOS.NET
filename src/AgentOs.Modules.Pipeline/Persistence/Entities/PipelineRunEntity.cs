@@ -11,6 +11,10 @@ internal sealed class PipelineRunEntity
     /// <summary>Owning tenant — stamped on insert from <c>ITenantContext.TenantId</c>.</summary>
     public string TenantId { get; set; } = AgentOs.SharedKernel.Identity.ITenantContext.DefaultTenantId;
 
+    /// <summary>The Board task (a session of the Sessions module) an agent worked on in this run; null for a Workflow or
+    /// pipeline run, and for runs stored before 2026-12-29.</summary>
+    public Guid? SessionId { get; set; }
+
     public string UserStoryText { get; set; } = string.Empty;
 
     /// <summary>PipelineStatus enum name: Done / MaxIterationReached / Failed.</summary>

@@ -71,4 +71,9 @@ public interface ISessionRepository
     /// <summary>Delivery of the tenant's tasks merged since <paramref name="since"/> (null = all time).</summary>
     Task<DeliverySummary> GetDeliveryForTenantAsync(string tenantId, DateTimeOffset? since = null, CancellationToken ct = default) =>
         Task.FromResult(DeliverySummary.Empty);
+
+    /// <summary>How each of the tenant's tasks ended since <paramref name="since"/> (null = all time): the merged ones, and those
+    /// that couldn't finish. Tasks still being worked on are left out.</summary>
+    Task<IReadOnlyList<TaskOutcome>> ListOutcomesForTenantAsync(string tenantId, DateTimeOffset? since = null, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<TaskOutcome>>([]);
 }

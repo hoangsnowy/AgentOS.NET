@@ -47,6 +47,8 @@ internal sealed class PipelineDbContext : DbContext
             // One composite makes that a sort-free backward index walk (LIMIT short-circuits), and its
             // leftmost prefix covers plain TenantId lookups — so no separate TenantId/CreatedAtUtc index.
             e.HasIndex(x => new { x.TenantId, x.CreatedAtUtc, x.Id });
+            // "What did the agents do for these tasks" (the model comparison): most runs of a busy tenant belong to no task.
+            e.HasIndex(x => new { x.TenantId, x.SessionId }).HasFilter("\"SessionId\" IS NOT NULL");
             e.HasMany(x => x.Metrics)
              .WithOne()
              .HasForeignKey(m => m.RunId)

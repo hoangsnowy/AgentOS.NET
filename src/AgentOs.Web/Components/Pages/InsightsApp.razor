@@ -73,6 +73,45 @@
     <p class="muted ins-note">From tasks merged in this range since delivery tracking started (23 Oct 2026). Lessons the agents learn should push "passed first try" up and fix rounds down.</p>
 </Panel>
 
+@* ── Models compared: which one gets tickets through, and at what effort (ModelComparison.cs) ── *@
+<Panel Title="Delivery by coding model">
+    @if (_models.Models.Count == 0)
+    {
+        <p class="muted ins-note" data-testid="insights-models-empty">@(_models.Unrecorded == 0
+            ? "No task finished in this range."
+            : "The tasks in this range ran before the model was recorded. New ones appear here when they merge.")</p>
+    }
+    else
+    {
+        <p class="muted ins-note" id="ins-models-note">Each task counts for the model that wrote most of its code. Tokens and time are the Coding agent's, per merged task, fix rounds included. Tickets differ in size, so compare models over many of them.</p>
+        <div class="ins-table" role="region" aria-label="Delivery by coding model" tabindex="0">
+        <table class="data-table" aria-describedby="ins-models-note" data-testid="insights-models-table">
+            <thead>
+                <tr><th>Model</th><th class="num">Merged</th><th class="num">First try</th><th class="num">Fix rounds</th><th class="num">Couldn't finish</th><th class="num">Tokens written</th><th class="num">Coding time</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var m in _models.Models)
+                {
+                    <tr>
+                        <td>@m.Model</td>
+                        <td class="num">@Num(m.Merged)</td>
+                        <td class="num">@(m.Merged == 0 ? "—" : ((double)m.FirstTry / m.Merged).ToString("P0", CultureInfo.InvariantCulture))</td>
+                        <td class="num">@(m.Merged == 0 ? "—" : m.FixRounds.ToString("0.0", CultureInfo.InvariantCulture))</td>
+                        <td class="num">@Num(m.Stuck)</td>
+                        <td class="num">@(m.Merged == 0 ? "—" : Num((long)m.OutputTokens))</td>
+                        <td class="num">@(m.Merged == 0 ? "—" : Duration(m.Minutes / 60))</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        </div>
+        @if (_models.Unrecorded > 0)
+        {
+            <p class="muted ins-note">@(_models.Unrecorded == 1 ? "1 earlier task is left out: its model wasn't recorded." : $"{Num(_models.Unrecorded)} earlier tasks are left out: their model wasn't recorded.")</p>
+        }
+    }
+</Panel>
+
 @* ── Headline KPI tiles ───────────────────────────────────────────────────────────────────── *@
 <div class="metrics">
     <div class="metric">
@@ -333,8 +372,9 @@ else
                     </div>
                 }
             </div>
-            <table class="data-table" data-testid="insights-computer-table">
-                <caption class="muted ins-note">Per agent: runs that used tools on a paired computer, the calls they made, and how many the computer's permissions refused.</caption>
+            <p class="muted ins-note" id="ins-computer-note">Per agent: runs that used tools on a paired computer, the calls they made, and how many the computer's permissions refused.</p>
+            <div class="ins-table" role="region" aria-label="Tool calls on members' computers" tabindex="0">
+            <table class="data-table" aria-describedby="ins-computer-note" data-testid="insights-computer-table">
                 <thead>
                     <tr><th>Agent</th><th class="num">Runs</th><th class="num">Tool calls</th><th class="num">Per run</th><th class="num">Refused</th><th class="num">Refused / run</th></tr>
                 </thead>
@@ -352,6 +392,7 @@ else
                     }
                 </tbody>
             </table>
+            </div>
             @if (_isAdmin)
             {
                 <div class="form-actions">
@@ -410,6 +451,9 @@ else
             _summary = await Runs.GetCostSummaryForTenantAsync(_tenantId, Since);
             _extra = await Runs.GetInsightsExtraForTenantAsync(_tenantId, Since);
             _delivery = await Tasks.GetDeliveryForTenantAsync(_tenantId, Since);
+            var outcomes = await Tasks.ListOutcomesForTenantAsync(_tenantId, Since);
+            _models = ModelComparison.From(outcomes, await Runs.GetAgentWorkForTenantAsync(_tenantId,
+                AgentOs.Modules.Pipeline.Agents.AgentRoles.IssueWork, [.. outcomes.Select(o => o.SessionId)]));
             _runs = await Runs.ListForTenantAsync(_tenantId, limit: 50);
             _estApiCost = _summary.ByModel.Sum(m => WouldBe(m));
             _computer = await Evidence.SummarizeMemberComputerAsync(_tenantId, Since);
@@ -514,6 +558,7 @@ else
             ? d.ToString("dd/MM", CultureInfo.InvariantCulture) : isoDay;
 
     private AgentOs.Modules.Sessions.Persistence.DeliverySummary _delivery = AgentOs.Modules.Sessions.Persistence.DeliverySummary.Empty;
+    private ModelComparison _models = ModelComparison.Empty;
 
     // "45 min", "3.5 h", "2.1 days" — the median time from task start to merge.
     internal static string Duration(double hours) =>

@@ -16,7 +16,7 @@ partial class PipelineDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261228190215_AddModelUsage";
+    public override string LastMigrationId => "20261228193504_AddRunSession";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -80,6 +80,9 @@ partial class PipelineDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("jsonb");
 
+                b.Property<Guid?>("SessionId")
+                    .HasColumnType("uuid");
+
                 b.Property<string>("Status")
                     .IsRequired()
                     .HasMaxLength(32)
@@ -105,6 +108,9 @@ partial class PipelineDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("text");
 
                 b.HasKey("Id");
+
+                b.HasIndex("TenantId", "SessionId")
+                    .HasFilter("\"SessionId\" IS NOT NULL");
 
                 b.HasIndex("TenantId", "CreatedAtUtc", "Id");
 

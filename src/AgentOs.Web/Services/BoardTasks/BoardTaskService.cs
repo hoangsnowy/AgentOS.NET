@@ -699,14 +699,14 @@ public sealed class BoardTaskService(
         finally
         {
             await SaveAgentRunAsync(tenantId, session.MemberUserId, agent,
-                    $"{AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(agent)} · #{session.IssueNumber} {session.Title}", started, calls.Calls)
+                    $"{AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(agent)} · #{session.IssueNumber} {session.Title}", started, calls.Calls, session.Id)
                 .ConfigureAwait(false);
         }
     }
 
-    /// <summary>Store an agent run and its LLM calls (nothing when it made none). Never throws.</summary>
+    /// <summary>Store an agent run and its LLM calls (nothing when it made none), with the task it worked on, if any. Never throws.</summary>
     public async Task SaveAgentRunAsync(string tenantId, string memberId, string agent, string label, DateTimeOffset started,
-        IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> calls)
+        IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> calls, Guid? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(calls);
         if (calls.Count == 0) { return; }
@@ -716,7 +716,8 @@ public sealed class BoardTaskService(
             using var scope = scopes.CreateScope();
             await scope.ServiceProvider.GetRequiredService<AgentOs.Modules.Pipeline.Persistence.IPipelineRunRepository>()
                 .SaveAgentRunAsync(new AgentOs.Modules.Pipeline.Persistence.AgentRunRecord(Guid.NewGuid(),
-                    label.Length > 200 ? label[..200] : label, agent, calls.All(c => c.Success), started, DateTimeOffset.UtcNow, calls), tenantId)
+                    label.Length > 200 ? label[..200] : label, agent, calls.All(c => c.Success), started, DateTimeOffset.UtcNow, calls)
+                    { SessionId = sessionId }, tenantId)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

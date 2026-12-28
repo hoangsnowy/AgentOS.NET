@@ -259,6 +259,18 @@ internal sealed class SessionRepository : ISessionRepository
         return DeliverySummary.From(merged.Select(m => (m.FixRounds, (m.MergedAtUtc!.Value - m.CreatedAtUtc).TotalHours)).ToList(), stuck);
     }
 
+    public async Task<IReadOnlyList<TaskOutcome>> ListOutcomesForTenantAsync(string tenantId, DateTimeOffset? since = null, CancellationToken ct = default)
+    {
+        return await _db.Sessions.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.TenantId == tenantId)
+            // A stuck task belongs to the period it got stuck in; a failed one has no such date, so its start.
+            .Where(s => s.MergedAtUtc != null
+                ? since == null || s.MergedAtUtc >= since
+                : (s.Status == "Failed" || s.Status == "Blocked") && (since == null || (s.BlockedAtUtc ?? s.CreatedAtUtc) >= since))
+            .Select(s => new TaskOutcome(s.Id, s.FixRounds, s.MergedAtUtc != null))
+            .ToListAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<bool> RecomputeSessionStatusForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct = default)
     {
         var session = await _db.Sessions

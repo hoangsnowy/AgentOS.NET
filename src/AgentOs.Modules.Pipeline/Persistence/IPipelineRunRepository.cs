@@ -23,6 +23,12 @@ public interface IPipelineRunRepository
     /// LLM calls it made, so Insights counts it. It has no pipeline artifacts: its run detail reads as not found.</summary>
     Task SaveAgentRunAsync(AgentRunRecord record, string tenantId, CancellationToken ct = default) => Task.CompletedTask;
 
+    /// <summary>What <paramref name="agent"/> (its role key) did for each of <paramref name="sessionIds"/>, per model. Only
+    /// successful calls; a task without any is simply absent. Tenant-explicit, like the cost summary.</summary>
+    Task<IReadOnlyList<AgentTaskWork>> GetAgentWorkForTenantAsync(
+        string tenantId, string agent, IReadOnlyCollection<Guid> sessionIds, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<AgentTaskWork>>([]);
+
     /// <summary>Gets a single full run by Id (null if not found).</summary>
     Task<PipelineRunRecord?> GetAsync(Guid id, CancellationToken ct = default);
 
@@ -78,7 +84,14 @@ public sealed record AgentRunRecord(
     bool Success,
     DateTimeOffset StartedAtUtc,
     DateTimeOffset CompletedAtUtc,
-    IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> Calls);
+    IReadOnlyList<AgentOs.Domain.Llm.LlmCallRecord> Calls)
+{
+    /// <summary>The Board task the agent worked on; null when the run belongs to none (the Autopilot lead, Discovery…).</summary>
+    public Guid? SessionId { get; init; }
+}
+
+/// <summary>What one model did for one Board task, over all the runs of one agent.</summary>
+public sealed record AgentTaskWork(Guid SessionId, string Model, long OutputTokens, double LatencyMs);
 
 /// <summary>Summary of a single run for the history list.</summary>
 public sealed record PipelineRunSummary(
