@@ -104,6 +104,30 @@ public class CostCalculatorTests
     public void Calculate_Haiku55_CacheRead_ShortPrompt_IsTenthOfInput()
         => CostCalculator.Calculate("claude-haiku-5-5", 0, 0, cacheReadTokens: 100_000, cacheWriteTokens: 0).ShouldBe(0.001m);
 
+    // Opus 5.6: $4 fresh, $0.20 cache read, $5 cache write, $20 output per 1M. The input includes the cache traffic.
+    [Fact]
+    public void EstimateTotal_PricesEachTokenClassAtItsOwnRate()
+    {
+        CostCalculator.EstimateTotal("claude-opus-5-6", 3_000_000_000, 10_000_000, 2_900_000_000, 60_000_000)
+            .ShouldBe(40 * 4m + 10 * 20m + 2_900 * 0.20m + 60 * 5m);
+    }
+
+    // A sum over many short prompts is not one long prompt: Haiku 5.5's >100k tier must not apply.
+    [Fact]
+    public void EstimateTotal_NeverPicksALongContextTier()
+    {
+        CostCalculator.EstimateTotal("claude-haiku-5-5", 10_000_000, 1_000_000, 0, 0).ShouldBe(10 * 0.10m + 0.50m);
+    }
+
+    [Fact]
+    public void EstimateTotal_UnknownModel_IsNotFree_AndBadInputIsZero()
+    {
+        CostCalculator.EstimateTotal("computer-default", 1_000_000, 0, 0, 0).ShouldBe(15m);
+        CostCalculator.EstimateTotal("claude-opus-5-6", 10, 0, 20, 0).ShouldBeGreaterThanOrEqualTo(0m);
+        CostCalculator.EstimateTotal("claude-opus-5-6", -1, 0, 0, 0).ShouldBe(0m);
+        CostCalculator.EstimateTotal(" ", 1, 1, 0, 0).ShouldBe(0m);
+    }
+
     [Fact]
     public void Calculate_Haiku55_PromptOver100k_BillsWholeRequestAtLongTier()
     {

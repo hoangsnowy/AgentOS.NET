@@ -173,6 +173,25 @@ public static class CostCalculator
         return Calculate(model, usage.FreshInput, usage.Output, usage.CacheRead, usage.CacheWrite);
     }
 
+    /// <summary>List-price estimate (USD) for the summed tokens of many calls. <paramref name="inputTokens"/> is ALL prompt
+    /// tokens (cache reads and writes included, as metrics store them); each class is priced at its own rate. The base tier
+    /// always applies: a sum says nothing about how long each prompt was, so it must never select a long-context tier.</summary>
+    public static decimal EstimateTotal(string model, long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens)
+    {
+        if (string.IsNullOrWhiteSpace(model) || inputTokens < 0 || outputTokens < 0 || cacheReadTokens < 0 || cacheWriteTokens < 0)
+        {
+            return 0m;
+        }
+
+        var p = Resolve(model) ?? Unpriced;
+        var fresh = Math.Max(0L, inputTokens - cacheReadTokens - cacheWriteTokens);
+        var cost = (fresh * p.InputPerMillion
+                  + outputTokens * p.OutputPerMillion
+                  + cacheReadTokens * p.CacheReadPerMillion
+                  + cacheWriteTokens * p.CacheWritePerMillion) / 1_000_000m;
+        return Math.Round(cost, 6, MidpointRounding.AwayFromZero);
+    }
+
     /// <summary>What the cache saved on this call: the same prompt billed entirely as fresh input, minus the
     /// actual cost. Positive when reads dominate; can be negative on a call that only writes the cache.</summary>
     public static decimal CacheSavings(string model, TokenUsage usage)

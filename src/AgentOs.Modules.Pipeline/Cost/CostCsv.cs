@@ -43,7 +43,7 @@ public static class CostCsv
         }
     }
 
-    private static void AppendRow(StringBuilder sb, string section, string key, decimal cost, int tokensIn, int tokensOut, int calls,
+    private static void AppendRow(StringBuilder sb, string section, string key, decimal cost, long tokensIn, long tokensOut, int calls,
         long cacheRead, long cacheWrite)
     {
         sb.Append(section).Append(',')

@@ -100,7 +100,7 @@
         <div class="k">Prompt cache hit</div>
         @if (_summary is not null)
         {
-            <div class="metric-sub" title="Prompt tokens read from / written to the provider cache. Reads bill at a fraction of the input rate.">@Num((int)Math.Min(int.MaxValue, _summary.TotalCacheReadTokens)) read · @Num((int)Math.Min(int.MaxValue, _summary.TotalCacheWriteTokens)) written</div>
+            <div class="metric-sub" title="Prompt tokens read from / written to the provider cache. Reads bill at a fraction of the input rate.">@Num(_summary.TotalCacheReadTokens) read · @Num(_summary.TotalCacheWriteTokens) written</div>
         }
     </div>
     <div class="metric">
@@ -197,7 +197,7 @@ else
                         <div class="ins-bar-row">
                             <div class="ins-bar-label ins-bar-agent" title="@a.Key"><AgentMascot Role="@a.Key" Size="22" /><span>@AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(a.Key)</span></div>
                             <div class="ins-bar-track" title="@($"{Num(a.TokensIn)} in · {Num(a.TokensOut)} out")"><div class="ins-bar-fill" style="width:@(Pct(a.TokensIn + a.TokensOut, maxAgent))%"></div></div>
-                            <div class="ins-bar-val" title="@($"{Num(a.TokensIn)} input (of which {Num((int)a.CacheReadTokens)} cache read, {Num((int)a.CacheWriteTokens)} cache write) · {Num(a.TokensOut)} output")">@Num(a.TokensIn + a.TokensOut) tok · @Num(a.Calls) calls · @Money(a.CostUsd)</div>
+                            <div class="ins-bar-val" title="@($"{Num(a.TokensIn)} input (of which {Num(a.CacheReadTokens)} cache read, {Num(a.CacheWriteTokens)} cache write) · {Num(a.TokensOut)} output")">@Num(a.TokensIn + a.TokensOut) tok · @Num(a.Calls) calls · @Money(a.CostUsd)</div>
                         </div>
                     }
                 </div>
@@ -209,7 +209,7 @@ else
         <Panel Title="Spend by model">
             @{
                 var models = _summary!.ByModel
-                    .Select(m => (m.Key, m.Calls, Billed: m.CostUsd, Est: WouldBe(m.Key, m.TokensIn, m.TokensOut)))
+                    .Select(m => (m.Key, m.Calls, Billed: m.CostUsd, Est: WouldBe(m)))
                     .OrderByDescending(m => m.Est).ToList();
                 var maxEst = models.Count == 0 ? 0m : models.Max(m => m.Est);
             }
@@ -413,7 +413,7 @@ else
             _extra = await Runs.GetInsightsExtraForTenantAsync(_tenantId, Since);
             _delivery = await Tasks.GetDeliveryForTenantAsync(_tenantId, Since);
             _runs = await Runs.ListForTenantAsync(_tenantId, limit: 50);
-            _estApiCost = _summary.ByModel.Sum(m => WouldBe(m.Key, m.TokensIn, m.TokensOut));
+            _estApiCost = _summary.ByModel.Sum(m => WouldBe(m));
             _computer = await Evidence.SummarizeMemberComputerAsync(_tenantId, Since);
         }
         // Degrade to empty tiles on any transient read failure — the dashboard must never crash the circuit.
@@ -421,6 +421,7 @@ else
         catch (System.Net.Http.HttpRequestException ex) { _ = ex.Message; }
         catch (System.Text.Json.JsonException ex) { _ = ex.Message; }
         catch (System.TimeoutException ex) { _ = ex.Message; }
+        catch (System.Data.Common.DbException ex) { _ = ex.Message; }
         finally { _loading = false; }
     }
 
@@ -475,8 +476,9 @@ else
         string.IsNullOrEmpty(role) ? "Unnamed agent" : AgentOs.Modules.Pipeline.Agents.AgentRoles.Label(role);
 
     // ── would-be metered-API cost of tokens a model produced (the "≈ API" figure; $0-path honest estimate) ──
-    private static decimal WouldBe(string model, int tokensIn, int tokensOut)
-        => CostCalculator.Calculate(model, tokensIn, tokensOut);
+    // Cached prompt tokens at the cache rate: they are most of an agentic run's input and cost a fraction of a fresh one.
+    internal static decimal WouldBe(AgentOs.Modules.Pipeline.Persistence.CostBucket m)
+        => CostCalculator.EstimateTotal(m.Key, m.TokensIn, m.TokensOut, m.CacheReadTokens, m.CacheWriteTokens);
 
     private string SuccessLabel()
     {
@@ -492,7 +494,7 @@ else
         return rounds.Count == 0 ? "—" : rounds.Average().ToString("0.0", CultureInfo.InvariantCulture);
     }
 
-    private static int Pct(int value, int max) => max <= 0 ? 0 : (int)System.Math.Round(100.0 * value / max);
+    private static int Pct(long value, long max) => max <= 0 ? 0 : (int)System.Math.Round(100.0 * value / max);
     private static int Pct(decimal value, decimal max) => max <= 0m ? 0 : (int)System.Math.Round(100.0 * (double)value / (double)max);
     private static double Clamp(double v) => System.Math.Clamp(v, 0, 100);
 
@@ -567,5 +569,5 @@ else
     };
 
     private static string Money(decimal v) => "$" + v.ToString("0.0000", CultureInfo.InvariantCulture);
-    private static string Num(int v) => v.ToString("N0", CultureInfo.InvariantCulture);
+    private static string Num(long v) => v.ToString("N0", CultureInfo.InvariantCulture);
 }

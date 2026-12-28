@@ -90,11 +90,12 @@ public sealed record PipelineRunSummary(
     DateTimeOffset? CompletedAtUtc,
     string UserStoryPreview);
 
-/// <summary>Aggregated LLM spend for a tenant — headline totals plus breakdowns for the cost dashboard.</summary>
+/// <summary>Aggregated LLM spend for a tenant — headline totals plus breakdowns for the cost dashboard. Token sums are
+/// 64-bit: agentic runs re-read their context every turn, so a busy tenant passes 2.1 billion within weeks.</summary>
 public sealed record CostSummary(
     decimal TotalCostUsd,
-    int TotalTokensIn,
-    int TotalTokensOut,
+    long TotalTokensIn,
+    long TotalTokensOut,
     int CallCount,
     int RunCount,
     IReadOnlyList<CostBucket> ByAgent,
@@ -120,8 +121,8 @@ public sealed record CostSummary(
 public sealed record CostBucket(
     string Key,
     decimal CostUsd,
-    int TokensIn,
-    int TokensOut,
+    long TokensIn,
+    long TokensOut,
     int Calls,
     long CacheReadTokens = 0,
     long CacheWriteTokens = 0);
