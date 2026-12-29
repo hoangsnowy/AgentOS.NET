@@ -2383,9 +2383,20 @@ else if (_tab == Tab.Sessions)
 
     // ── Run session (fire-and-forget AI pipeline) ──────────────────────────────────────────────
 
+    // A request to the AI that has no computer to run on would come back unanswered: said at once, and nothing is started.
+    private bool NoComputerFor(RemoteSessionEntity session)
+    {
+        if (EngineSelection.IsQuality(session.Brain) || Broker.HasRunnerFor(new AgentOs.Modules.RemoteAgent.RunnerTarget(_tenantId, session.MemberUserId))) { return false; }
+        Toasts.Show("Board", session.MemberUserId == _userId
+            ? "Your computer isn't connected. Open the AgentOS.NET helper on it, then send this again."
+            : "The computer this task runs on isn't connected. Its owner has to open the AgentOS.NET helper there first.", ToastKind.Err);
+        return true;
+    }
+
     private async Task RunSession(RemoteSessionEntity session, string? changeRequest = null)
     {
         if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return; }
+        if (changeRequest is not null && NoComputerFor(session)) { return; }
         if (_busyId == session.Id) { return; }
         _busyId = session.Id;
         try
@@ -2568,6 +2579,7 @@ else if (_tab == Tab.Sessions)
         if (!Demand(s.WorkspaceId, Permission.RunAgents, "ask for changes on this task")) { return; }
         var text = _changesText;
         if (string.IsNullOrWhiteSpace(text)) { return; }
+        if (NoComputerFor(s)) { return; }   // the text stays in the box
         _changesFor = null;
         _changesText = "";
         await RunSession(s, text);

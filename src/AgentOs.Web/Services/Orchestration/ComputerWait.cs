@@ -14,8 +14,8 @@ namespace AgentOs.Web.Services.Orchestration;
 public sealed class ComputerWait
 {
     /// <summary>What the Autopilot activity and Board › Autopilot say while a board waits.</summary>
-    public const string Sentence = "The computer this work runs on isn't connected, so Autopilot waits for it. "
-        + "Open the AgentOS.NET helper there, or connect a computer in Board › Computers — nothing is lost.";
+    public const string Sentence = "The computer some of this work runs on isn't connected, so that work waits. "
+        + "Open the AgentOS.NET helper there (Board › Computers shows which ones are paired) — nothing is lost.";
 
     internal const string Back = "The computer is connected again — Autopilot carries on where it stopped.";
 

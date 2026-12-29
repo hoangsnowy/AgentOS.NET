@@ -978,13 +978,14 @@ public sealed class BoardTaskService(
 
             // A follow-up that ran nowhere (plan limit, no computer) never happened: its fix round is taken back, so the cap
             // (Settings › Autopilot) counts only rounds that ran.
-            if (change is not null && workResult.Repos.Count > 0 && workResult.Repos.All(o => !o.Ok && TaskFailure.NeverRan(o.Error)))
+            var neverRan = workResult.Repos.Count > 0 && workResult.Repos.All(o => !o.Ok && TaskFailure.NeverRan(o.Error));
+            if (change is not null && neverRan)
             {
                 await sessRepo.DecrementFixRoundsForTenantAsync(tenantId, session.Id).ConfigureAwait(false);
             }
             await sessRepo.RecomputeSessionStatusForTenantAsync(tenantId, session.Id).ConfigureAwait(false);
             Publish(anyFailure ? SessionRunEventKind.Failed : SessionRunEventKind.Done,
-                anyFailure ? "Session finished with failures." : "Session complete — all repos done.");
+                neverRan ? "Paused — nothing was run and nothing was changed." : anyFailure ? "Session finished with failures." : "Session complete — all repos done.");
         }
         catch (OperationCanceledException) when (stopLease.Token.IsCancellationRequested)
         {

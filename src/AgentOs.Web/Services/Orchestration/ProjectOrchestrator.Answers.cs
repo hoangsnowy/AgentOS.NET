@@ -28,11 +28,11 @@ public sealed partial class ProjectOrchestrator
     /// <summary>Resume the board's blocked tasks a maintainer answered on their tickets; true when any was started.</summary>
     private async Task<bool> ResumeAnsweredAsync(WorkspaceEntity board, AutopilotMode mode, string pat, IReadOnlyList<BoardTicket> tickets,
         IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, AutopilotLimits limits,
-        Func<RemoteSessionEntity, bool> hasComputer, IServiceProvider sp, CancellationToken ct)
+        Func<RemoteSessionEntity, bool> canCode, IServiceProvider sp, CancellationToken ct)
     {
         var tenant = board.TenantId;
         // An answer is used up when its run starts, so it stays unread while there is no computer to run it.
-        var blocked = sessions.Where(s => s.Status == "Blocked" && s.IssueNumber.HasValue && hasComputer(s)
+        var blocked = sessions.Where(s => s.Status == "Blocked" && s.IssueNumber.HasValue && canCode(s)
             && !stops.IsRunning(tenant, s.Id) && !workflows.IsRunning(tenant, s.Id) && HasOpenChange(repos[s.Id])).ToList();
         if (blocked.Count == 0) { return false; }
         var settings = sp.GetRequiredService<ISettings>();
