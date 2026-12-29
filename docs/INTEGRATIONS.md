@@ -22,7 +22,8 @@ GitHub Projects tickets need GitHub code (the default, unchanged). Azure DevOps 
   `repo:<name>` (or `repo:<owner>/<name>`) is built there, any other in the board's first repository. A ticket
   naming a repository the board doesn't have is skipped, never built in the wrong place.
 - **Approval and priority.** As on GitHub: the label / tag `ai:ready` lets Autopilot pick a ticket, `p0` / `p1`
-  order them, `Depends on #11` in the description waits for ticket 11 to be done. A Jira issue type becomes a
+  order them, `Depends on #11` in the description waits for ticket 11 to be done,
+  whether or not the board lists it (on GitHub the number may be a pull request, done once it is merged). A Jira issue type becomes a
   `type:` label (a Bug is a `fix:` pull request).
 - **Done.** Jira: the status category *Done* (or the board's merge transition target). Azure DevOps: *Closed*,
   *Done*, *Completed*, *Removed* or the board's merge state.
@@ -69,7 +70,8 @@ New tickets from *New idea* are created as **Task** work items in the board's ar
      its host under *Settings › Platform › Workspaces: allowed hosts*).
    - **Project key** — `SHOP`.
    - **JQL** — optional, ANDed with the project (`labels = "ai:ready" AND sprint in openSprints()`); its own
-     `ORDER BY` is dropped. Keep done issues in the result if tickets use *Depends on*.
+     `ORDER BY` is dropped. Done issues need not be in
+     the result: a *Depends on* that the board does not list is looked up in Jira.
    - **Transition when work starts / merged** — a transition name or the status it leads to; default
      `In Progress` / `Done`.
    - **Account e-mail + Jira API token** — HTTP Basic (`e-mail:token`).

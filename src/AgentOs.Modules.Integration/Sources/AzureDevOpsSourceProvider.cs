@@ -118,6 +118,14 @@ public sealed class AzureDevOpsSourceProvider : ISourceProvider
             : Boards().ReadTicketAsync(binding, repo.TenantId, repo.AccessToken, number, maxComments, cancellationToken);
     }
 
+    public Task<bool?> IsTicketDoneAsync(WorkspaceDescriptor repo, int number, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repo);
+        return number <= 0 || AdoBinding(repo.Tracker) is not { } binding
+            ? Task.FromResult<bool?>(null)
+            : Boards().IsDoneAsync(binding, repo.AccessToken, number, cancellationToken);
+    }
+
     public async Task<bool> CommentOnTicketAsync(WorkspaceDescriptor repo, int number, string body, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(repo);

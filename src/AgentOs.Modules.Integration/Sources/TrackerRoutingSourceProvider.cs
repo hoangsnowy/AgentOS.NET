@@ -123,6 +123,14 @@ internal sealed class TrackerRoutingSourceProvider : ISourceProvider
             : await _inner.ReadTicketAsync(repo, number, maxComments, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool?> IsTicketDoneAsync(WorkspaceDescriptor repo, int number, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repo);
+        return await TrackerAsync(repo.TenantId, repo.Id, cancellationToken).ConfigureAwait(false) is { } t
+            ? await t.Provider.IsTicketDoneAsync(TrackerWorkspace(repo, t.Connection), number, cancellationToken).ConfigureAwait(false)
+            : await _inner.IsTicketDoneAsync(repo, number, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> CommentOnTicketAsync(WorkspaceDescriptor repo, int number, string body, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(repo);

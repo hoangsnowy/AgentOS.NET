@@ -52,6 +52,7 @@ public sealed class TrackerRoutingTests
 
         (await github.ReadTicketAsync(Repo(TrackedBoard), 12, 20)).Body.ShouldBe("from jira");
         await github.CommentOnTicketAsync(Repo(TrackedBoard), 12, "hi");
+        await github.IsTicketDoneAsync(Repo(TrackedBoard), 11);
         await github.MoveTicketAsync(Repo(TrackedBoard), 12, TicketMilestone.Started);
         await github.LinkPullRequestAsync(Repo(TrackedBoard), 12, "https://github.com/octo/shop-web/pull/7", "t");
 
@@ -60,6 +61,8 @@ public sealed class TrackerRoutingTests
         await _jira.Received(1).CommentOnTicketAsync(Arg.Is<WorkspaceDescriptor>(d => d.AccessToken == "jira-token"), 12, "hi", Arg.Any<CancellationToken>());
         await _jira.Received(1).MoveTicketAsync(Arg.Any<WorkspaceDescriptor>(), 12, TicketMilestone.Started, Arg.Any<CancellationToken>());
         await _jira.Received(1).LinkPullRequestAsync(Arg.Any<WorkspaceDescriptor>(), 12, "https://github.com/octo/shop-web/pull/7", "t", Arg.Any<CancellationToken>());
+        await _jira.Received(1).IsTicketDoneAsync(Arg.Is<WorkspaceDescriptor>(d => d.AccessToken == "jira-token" && d.Tracker == TrackerFixtures.Jira), 11, Arg.Any<CancellationToken>());
+        await _github.DidNotReceiveWithAnyArgs().IsTicketDoneAsync(default!, default, default);
         await _github.DidNotReceiveWithAnyArgs().ReadTicketAsync(default!, default, default, default);
         await _github.DidNotReceiveWithAnyArgs().CommentOnTicketAsync(default!, default, default!, default);
     }
@@ -103,6 +106,8 @@ public sealed class TrackerRoutingTests
         _github.ReadTicketAsync(Arg.Any<WorkspaceDescriptor>(), 5, 20, Arg.Any<CancellationToken>()).Returns(TicketContent.BodyOnly("from github"));
 
         (await github.ReadTicketAsync(Repo(PlainBoard), 5, 20)).Body.ShouldBe("from github");
+        _github.IsTicketDoneAsync(Arg.Any<WorkspaceDescriptor>(), 130, Arg.Any<CancellationToken>()).Returns(true);
+        (await github.IsTicketDoneAsync(Repo(PlainBoard), 130)).ShouldBe(true);
         await github.ReadBoardTicketsAsync(Board(PlainBoard));
 
         await _github.Received(1).ReadBoardTicketsAsync(Arg.Is<BoardDescriptor>(b => b.AccessToken == "ghp_code"), Arg.Any<CancellationToken>());
