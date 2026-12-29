@@ -41,7 +41,7 @@ internal static class SdkChatClients
             ExtraHeaders = null,
             Handlers = [new ClaudeKeyHandler(apiKey)],
             MaxRetries = 0,
-            Timeout = AnswerDeadline,
+            Timeout = AnswerDeadline + TimeSpan.FromMinutes(1),   // TurnDeadlineChatClient speaks first, in words
         };
         if (http is not null) { options.HttpClient = http; }
         var client = new AnthropicClient(options);

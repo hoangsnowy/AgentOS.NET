@@ -233,16 +233,22 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             // Everything else ends here, in the one type that agents catch (not each SDK's own), with the provider's reason, and
             // is COUNTED, so the error-rate panel + AgentOsLlmErrorRateHigh see it (E1.10): the request itself is wrong (a
             // prompt that is too long, an unknown model) and every key would say so; the failure is of no known kind; or the
-            // agent's tools have run. Not a cancellation by the caller (above).
-            catch (Exception ex) when (ex is not (OperationCanceledException or LlmException))
+            // agent's tools have run. The caller's own cancellation is caught above: one that gets here is a time-out, and must
+            // not look like somebody pressed Stop.
+            catch (Exception ex) when (ex is not LlmException)
             {
                 LlmTelemetry.RecordError(activity, ex.Message, genAiSystem, model, ErrorTypeOf(ex), request.AgentRole);
-                var wrong = _classify(ex) == LlmErrorKind.BadRequest;
+                var kind = _classify(ex);
+                var wrong = kind == LlmErrorKind.BadRequest;
                 throw new LlmException(
                     ToolsRan() ? $"{Provider} failed after the agent had used its tools, so nothing was repeated: {ex.Message}"
                         : wrong ? $"{Provider} did not accept the request: {ex.Message}"
                         : $"{Provider} failed: {ex.Message}",
-                    Provider, wrong ? SdkChatClients.StatusOf(ex) ?? 400 : null, ex) { ToolsRan = ToolsRan() };
+                    Provider, wrong ? SdkChatClients.StatusOf(ex) ?? 400 : null, ex)
+                {
+                    ToolsRan = ToolsRan(),
+                    Unexpected = kind == LlmErrorKind.Other,
+                };
             }
             // A plugin's client may throw LlmException itself: it says what it means, and is counted.
             catch (Exception ex) when (ex is not OperationCanceledException)

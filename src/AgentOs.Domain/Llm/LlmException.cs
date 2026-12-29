@@ -20,6 +20,10 @@ public class LlmException : System.Exception
     /// commands, push the commit), so neither another key nor another provider is tried.</summary>
     public bool ToolsRan { get; init; }
 
+    /// <summary>A failure of no known kind, so quite possibly a bug of ours. It has to be seen: another provider's answer, or the
+    /// offline demo's, would cover it up.</summary>
+    public bool Unexpected { get; init; }
+
     /// <inheritdoc />
     public LlmException()
     {

@@ -153,6 +153,7 @@ public sealed class ClaudeSdkTests : IDisposable
         sent.Headers["x-api-key"].ShouldBe("tenant-key");
         sent.Headers.Keys.ShouldNotContain("Authorization");
         sent.Headers.Keys.ShouldNotContain("X-Added");
+        sent.Headers["anthropic-version"].ShouldBe(ClaudeKeyHandler.ApiVersion);
     }
 
     // The SDK reads ANTHROPIC_CUSTOM_HEADERS once per process, whenever that is, so the handler that takes them out is tested by itself.
@@ -166,13 +167,15 @@ public sealed class ClaudeSdkTests : IDisposable
         request.Headers.Add("x-api-key", ["machine-key", "tenant-key"]);
         request.Headers.Add("Authorization", "Bearer machine");
         request.Headers.Add("X-Added", "yes");
-        request.Headers.Add("anthropic-version", "2023-06-01");
+        request.Headers.Add("anthropic-version", "2026-10-21");
+        request.Headers.Add("anthropic-beta", "context-1m");
         request.Headers.Add("X-Stainless-Timeout", "900");
 
         using var _ = await client.SendAsync(request, CancellationToken.None);
 
         var headers = _api.Requests.ShouldHaveSingleItem().Headers;
         headers["x-api-key"].ShouldBe("tenant-key");
+        headers["anthropic-version"].ShouldBe("2023-06-01");
         headers.Keys.Order(StringComparer.OrdinalIgnoreCase).ShouldBe(["anthropic-version", "x-api-key", "X-Stainless-Timeout"], StringComparer.OrdinalIgnoreCase);
     }
 
@@ -212,6 +215,36 @@ public sealed class ClaudeSdkTests : IDisposable
         await next.DidNotReceiveWithAnyArgs().SendAsync(default!, default);
     }
 
+    // A time-out that comes as a cancellation, although nobody cancelled. Passed on as it is, the task would wait forever for a run
+    // that somebody seems to have stopped.
+    [Fact]
+    public async Task ToolLoop_TimesOutAfterAToolRan_IsAFailure_NotACancellation()
+    {
+        _api.Answer(ToolCall("src", "tool_use", input: 1, output: 1));
+        _api.Throw(new TaskCanceledException("The request timed out."));
+
+        var error = await Should.ThrowAsync<LlmException>(() => PoolWithTool("build_verifier", ["k1", "k2"])
+            .SendAsync(new LlmRequest("s", "u", "claude-opus-5-6", 0, 4_000, Tools: ["build_verifier"])));
+
+        error.ToolsRan.ShouldBeTrue();
+        _api.Keys.ShouldBe(["k1", "k1"]);
+    }
+
+    // How this provider broke unnoticed. The next one in the chain, or the offline demo, must not answer in its place.
+    [Fact]
+    public async Task BugOfOurs_IsShown_NotCoveredUpByAnotherProvider()
+    {
+        _api.Throw(new MissingMethodException("Method not found."));
+        var next = Substitute.For<ILlmClient>();
+
+        var error = await Should.ThrowAsync<LlmException>(() =>
+            new FailoverLlmClient([Pool("k1", "k2"), next], NullLogger<FailoverLlmClient>.Instance).SendAsync(Request()));
+
+        error.Unexpected.ShouldBeTrue();
+        error.Message.ShouldContain("Method not found.");
+        await next.DidNotReceiveWithAnyArgs().SendAsync(default!, default);
+    }
+
     // Left alone, the SDK gives 1,500 tokens 45 seconds; a model that thinks needs more, and a cut-off call is asked again.
     [Fact]
     public async Task SlowAnswer_GetsTheSameTimeWhateverItsLimit()
@@ -220,7 +253,7 @@ public sealed class ClaudeSdkTests : IDisposable
 
         await Pool().SendAsync(new LlmRequest("s", "u", "claude-haiku-4-5", 0.1, 1_500));
 
-        _api.Requests.ShouldHaveSingleItem().Headers["X-Stainless-Timeout"].ShouldBe("900");
+        _api.Requests.ShouldHaveSingleItem().Headers["X-Stainless-Timeout"].ShouldBe("960");
     }
 
     // The next key is asked instead: the SDK's own retries would first wait on a key that is known to be busy or wrong.
@@ -325,6 +358,7 @@ public sealed class ClaudeSdkTests : IDisposable
     private sealed class MessagesApi : HttpMessageHandler
     {
         private readonly Queue<HttpResponseMessage?> _answers = new();
+        private readonly Queue<Exception> _throws = new();
         private readonly List<HttpResponseMessage> _owned = [];
 
         public List<JsonElement> Bodies { get; } = [];
@@ -338,7 +372,13 @@ public sealed class ClaudeSdkTests : IDisposable
         public void Fail(HttpStatusCode status, string type, string message = "no")
             => Add(status, $$"""{"type":"error","error":{"type":"{{type}}","message":"{{message}}"},"request_id":"req_1"}""");
 
-        public void Break() => _answers.Enqueue(null);
+        public void Break() => Throw(new HttpRequestException(HttpRequestError.ResponseEnded, "The connection broke."));
+
+        public void Throw(Exception ex)
+        {
+            _answers.Enqueue(null);
+            _throws.Enqueue(ex);
+        }
 
         // 200 and the first half of a message, then an error or silence.
         public void Unfinished(bool breaks)
@@ -354,7 +394,7 @@ public sealed class ClaudeSdkTests : IDisposable
             Keys.Add(request.Headers.GetValues("x-api-key").Single());
             Requests.Add((request.RequestUri!.ToString(), request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase)));
             Bodies.Add(JsonElement.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)));
-            return _answers.Dequeue() ?? throw new HttpRequestException(HttpRequestError.ResponseEnded, "The connection broke.");
+            return _answers.Dequeue() ?? throw _throws.Dequeue();
         }
 
         protected override void Dispose(bool disposing)
