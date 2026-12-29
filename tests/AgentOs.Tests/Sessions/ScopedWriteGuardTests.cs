@@ -141,16 +141,187 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("echo x > \"$AGENTOS_RUN_DIR/notes.txt\"")]
     public void CheckCommand_TheRunsTempFolderAndVariables_AreAllowed(string command) => Bash(command).ShouldBeNull();
 
-    [Fact]
-    public void CheckCommand_GitBashTmp_IsTheRunsTempFolder()
-    {
-        var verdict = Bash("dotnet test > /tmp/test.log 2>&1; tail -50 /tmp/test.log");
+    // /tmp is the computer's shared temp folder, on Windows too: one folder for all of the user's Git Bash programs, whatever
+    // TEMP the CLI has (GitBashTmpTests).
+    [Theory]
+    [InlineData("dotnet test > /tmp/test.log 2>&1; tail -50 /tmp/test.log")]
+    [InlineData("mkdir -p /tmp/out")]
+    [InlineData("dotnet build -o /tmp/out")]
+    [InlineData("dotnet build -o:/tmp/out")]
+    [InlineData("rm -rf \"/tmp/cache\"")]
+    public void CheckCommand_Tmp_IsNotTheRunsTempFolder(string command) =>
+        Bash(command).ShouldNotBeNull(command).ShouldContain("shared temp folder", customMessage: command);
 
-        // Windows: Git Bash's /tmp is the CLI's TEMP = the run's temp folder. Elsewhere /tmp is the shared one — outside
-        // the run (the CLI's TMPDIR is the run's temp folder).
-        if (OperatingSystem.IsWindows()) { verdict.ShouldBeNull(); }
-        else { verdict.ShouldNotBeNull(); }
+    [Fact]
+    public void Tmp_IsRefused_InEveryTool()
+    {
+        Bash("cd /tmp && ls").ShouldNotBeNull();
+        Ps("Set-Content /tmp/x.txt hi").ShouldNotBeNull().ShouldContain("shared temp folder");
+        File("/tmp/x.txt").ShouldNotBeNull().ShouldContain("shared temp folder");
     }
+
+    // The agent gets both folders as paths that mean the same in Bash, in PowerShell and to a file tool.
+    [Fact]
+    public void Run_ARefusal_NamesWhereARunMayWrite()
+    {
+        using var input = new StringReader("""{"tool_name":"PowerShell","tool_input":{"command":"Set-Content /tmp/x.txt hi"}}""");
+        using var error = new StringWriter();
+
+        ScopedWriteGuard.Run(input, error, _run, _tmp).ShouldBe(2);
+
+        static string Shown(string folder) => OperatingSystem.IsWindows() ? folder.Replace('\\', '/') : folder;
+        error.ToString().ShouldContain($"its own folder ({Shown(_run)}) and its temp folder ({Shown(_tmp)}).");
+        error.ToString().ShouldNotContain("$TMPDIR");
+    }
+
+    // ── what a variable is worth ──
+
+    // $TMPDIR is an empty variable in PowerShell, so "$TMPDIR/out" is /out: the environment's is $env:TMPDIR.
+    [Theory]
+    [InlineData("New-Item -ItemType Directory \"$TMPDIR/out\"")]
+    [InlineData("Set-Content $TEMP/x.txt hi")]
+    [InlineData("Copy-Item a.txt $AGENTOS_RUN_TMP/a.txt")]
+    [InlineData("dotnet test *> $AGENTOS_RUN_DIR/test.log")]
+    public void CheckCommand_PowerShellVariableWithoutEnv_IsBlocked(string command) => Ps(command).ShouldNotBeNull(command);
+
+    [Theory]
+    [InlineData("New-Item -ItemType Directory \"$env:TMPDIR/out\"")]
+    [InlineData("Set-Content ${env:AGENTOS_RUN_TMP}/x.txt hi")]
+    [InlineData("Set-Content $env:TEMP\\x.txt hi")]
+    [InlineData("Set-Content $PWD/x.txt hi")]
+    public void CheckCommand_PowerShellEnvironmentVariable_IsAllowed(string command) => Ps(command).ShouldBeNull(command);
+
+    // Bash tells $tmpdir from $TMPDIR, and $env:TMPDIR is its (empty) $env followed by text.
+    [Theory]
+    [InlineData("mkdir \"$tmpdir/out\"")]
+    [InlineData("mkdir \"$env:TMPDIR/out\"")]
+    public void CheckCommand_BashVariableByAnotherName_IsBlocked(string command) => Bash(command).ShouldNotBeNull(command);
+
+    // The command sets the variable before it uses it: its value isn't the run's any more.
+    [Theory]
+    [InlineData("TMPDIR=/c/Users/x; mkdir \"$TMPDIR/out\"")]
+    [InlineData("export TMPDIR=/etc && touch $TMPDIR/x")]
+    [InlineData("read TMPDIR < where.txt; touch $TMPDIR/x")]
+    [InlineData("for TEMP in /etc /var; do touch $TEMP/x; done")]
+    [InlineData("AGENTOS_RUN_TMP=/etc; bash -c 'touch $AGENTOS_RUN_TMP/x'")]
+    [InlineData("null=/etc/x; echo hi > $null")]               // $null is PowerShell's
+    [InlineData("null=/etc/x; curl -o $null http://localhost:5000")]
+    public void CheckCommand_VariableTheCommandSets_IsBlocked(string command) => Bash(command).ShouldNotBeNull(command);
+
+    [Theory]
+    [InlineData("$env:TMPDIR = 'C:\\Users\\x'; New-Item $env:TMPDIR/out")]
+    [InlineData("$env:TMPDIR += '\\..\\..\\x'; New-Item $env:TMPDIR/out")]
+    [InlineData("Set-Item env:TMPDIR 'C:\\Users\\x'; New-Item $env:TMPDIR/out")]
+    [InlineData("[Environment]::SetEnvironmentVariable('TMPDIR', 'C:\\x'); New-Item $env:TMPDIR/out")]
+    [InlineData("$PWD = 'C:\\Users\\x'; New-Item $PWD/out")]
+    [InlineData("$env:TMPDIR='/etc'; bash -c 'touch $TMPDIR/x'")]
+    [InlineData("$env:tmpdir='/etc'; bash -c 'touch $TMPDIR/x'")]
+    public void CheckCommand_PowerShellVariableTheCommandSets_IsBlocked(string command) => Ps(command).ShouldNotBeNull(command);
+
+    [Theory]
+    [InlineData("mkdir -p \"$TMPDIR/out\" && touch ${TMPDIR}/out/x $AGENTOS_RUN_TMP/y")]
+    [InlineData("MY_TMPDIR=x mkdir \"$TMPDIR/out\"")]
+    [InlineData("cd repo && TMPDIR=/elsewhere npm test")]   // set, but nothing the guard checks depends on it
+    public void CheckCommand_VariableTheCommandLeavesAlone_IsAllowed(string command) => Bash(command).ShouldBeNull(command);
+
+    // ── words the shell turns into others ──
+
+    [Theory]
+    [InlineData("touch {a,/tmp/x}")]
+    [InlineData("cp a.txt {b,/c/Users/x}.txt")]
+    [InlineData("mkdir -p /{etc,var}/x")]
+    [InlineData("rm -rf {1..3}")]
+    [InlineData("{touch,/etc/x}")]
+    [InlineData("touch {a,{b}}")]
+    [InlineData("touch ~root/x")]
+    [InlineData("cp a.txt ~ADMIN/a.txt")]
+    [InlineData("cmd /c \"copy a.txt %USERPROFILE%\\a.txt\"")]
+    [InlineData("cmd /c mkdir {a,../../x}")]
+    [InlineData("cmd /c \"mkdir ../../x\"")]
+    [InlineData("cmd //c mkdir ../../x")]
+    [InlineData("pwsh -Command mkdir {a,/tmp/x}")]
+    [InlineData("eval \"touch ../../x\"")]
+    [InlineData("eval \"$CMD\"")]
+    public void CheckCommand_WordsTheShellExpands_AreBlocked(string command) => Bash(command).ShouldNotBeNull(command);
+
+    [Theory]
+    [InlineData("touch '{a,b}'")]
+    [InlineData("touch \"{a,b}\" a~ {} {x}")]
+    [InlineData("find . -name '*.tmp' -exec rm {} \\;")]
+    [InlineData("git log --format={%h,%s} | head; touch x")]
+    [InlineData("{ mkdir a; touch a/b; }")]
+    public void CheckCommand_BracesThatStandForThemselves_AreAllowed(string command) => Bash(command).ShouldBeNull(command);
+
+    // The hook has half a minute; after that Claude Code runs the call unchecked.
+    [Fact]
+    public void CheckCommand_AVariableUsedAThousandTimes_IsCheckedQuickly()
+    {
+        var command = "New-Item " + string.Join(", ", Enumerable.Range(0, 4_000).Select(i => $"$env:TMPDIR/some/longer/folder/{i}.txt"));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        Ps(command).ShouldBeNull();
+
+        watch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(5));
+    }
+
+    // A file tool takes "$TMPDIR/x" for a folder of that name in the checkout.
+    [Theory]
+    [InlineData("$TMPDIR/x.txt")]
+    [InlineData("${TMPDIR}/x.txt")]
+    [InlineData("$env:TEMP\\x.txt")]
+    [InlineData("%TEMP%\\x.txt")]
+    [InlineData("$AGENTOS_RUN_DIR")]
+    public void CheckFileTool_AVariable_IsBlocked(string path) => File(path).ShouldNotBeNull(path).ShouldContain("doesn't expand variables");
+
+    [Theory]
+    [InlineData("app/routes/$id.tsx")]
+    [InlineData("$TMPDIRECTORY/x.txt")]
+    [InlineData("web/{a,b}.txt")]
+    public void CheckFileTool_ADollarInAName_IsAllowed(string path) => File(path).ShouldBeNull(path);
+
+    // ── refused in real runs for nothing (14,000 calls replayed, 2026-12-29) ──
+
+    [Theory]
+    [InlineData("until curl -sf -o /dev/null http://localhost:5201/health; do sleep 5; done")]
+    [InlineData("curl -s -o /dev/null -w '%{http_code}' http://localhost:5218/")]
+    [InlineData("npm --prefix web run e2e:screens -- --workers=1 -g \"four levels deep\"")]
+    [InlineData("npm run e2e -g x")]
+    [InlineData("npx playwright test -g \"board\"")]
+    [InlineData("npx --yes playwright test -g board")]
+    [InlineData("npm exec playwright test -g board")]
+    [InlineData("npx @playwright/test@1.66.1 test -g board")]
+    [InlineData("npm install && npm run build -- --config=x.ts")]
+    [InlineData("npm ls -g")]
+    [InlineData("dotnet tool list -g")]
+    public void CheckCommand_NothingIsWrittenOutside_IsAllowed(string command) => Bash(command).ShouldBeNull(command);
+
+    [Theory]
+    [InlineData("npm -g i http-server")]
+    [InlineData("npm uninstall --global x")]
+    [InlineData("npm --loglevel info install -g x")]           // "info" is the option's value, not the command
+    [InlineData("npm --audit-level info i -g x")]
+    [InlineData("pnpm --loglevel info add -g x")]
+    [InlineData("npm i --location global x")]
+    [InlineData("npm i -gf x")]
+    [InlineData("npm i --global=true x")]
+    [InlineData("npm exec npm@11 install -g x")]               // a package manager, whatever runs it
+    [InlineData("npm x -y pnpm@9 add -g x")]
+    [InlineData("npm exec -- npm i -g x")]
+    [InlineData("pnpm dlx npm@latest i -g x")]
+    [InlineData("yarn dlx npm i -g x")]
+    [InlineData("npx npm@11 i -g x")]
+    [InlineData("npx @evil/npm@1 i -g x")]
+    [InlineData("npx ./new-file.js")]                          // a path stays a path: a new file of the run
+    [InlineData("npx --loglevel info npm i -g x")]
+    [InlineData("npx -p npm@11 npm i -g x")]
+    [InlineData("pnpm dlx corepack npm i -g x")]
+    [InlineData("corepack pnpm@9 add -g x")]
+    [InlineData("npm exec bun add -g x")]
+    [InlineData("npx -g x")]
+    [InlineData("npm config set registry http://localhost:4873 -g")]
+    [InlineData("dotnet tool update dotnet-ef --global")]
+    [InlineData("rm /dev/null")]
+    public void CheckCommand_GlobalInstall_IsStillBlocked(string command) => Bash(command).ShouldNotBeNull(command);
 
     [Fact]
     public void CheckCommand_PowerShellEnvTemp_IsTheRunsTempFolder() =>

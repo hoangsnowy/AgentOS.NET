@@ -310,6 +310,14 @@ AgentOs.RemoteAgent.RunContinuation.SweepLeftovers(
 // The runs' own temp folders (<run>.tmp) a crashed runner left — no run is in flight yet.
 AgentOs.RemoteAgent.RunsRootWatch.SweepTempLeftovers(
     Environment.GetEnvironmentVariable("REMOTE_AGENT_WORKROOT") ?? AgentOs.RemoteAgent.ScopedAutonomy.DefaultRoot());
+// Git Bash has one /tmp for all of this user's Git Bash programs; it stays the user's own temp folder (GitBashTmp.cs). Another
+// program may have set it before this runner came, so it looks again from time to time, and before each run.
+static void KeepTmp()
+{
+    if (AgentOs.RemoteAgent.GitBashTmp.Shared.EnsureAndTell() is { } line) { Console.WriteLine(line); }
+}
+KeepTmp();
+using var tmpSweep = new Timer(_ => KeepTmp(), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
 using var keptSweep = new Timer(_ =>
 {
     foreach (var stale in kept.Expired(DateTimeOffset.UtcNow)) { AgentOs.RemoteAgent.RunContinuation.Discard(stale); }
@@ -318,6 +326,7 @@ void DiscardKept()
 {
     foreach (var folder in kept.TakeAll()) { AgentOs.RemoteAgent.RunContinuation.Discard(folder); }
 }
+AppDomain.CurrentDomain.ProcessExit += (_, _) => AgentOs.RemoteAgent.GitBashTmp.Shared.Dispose();
 AppDomain.CurrentDomain.ProcessExit += (_, _) => DiscardKept();
 Console.CancelKeyPress += (_, _) => DiscardKept();
 
@@ -426,6 +435,8 @@ static async Task<AgentOs.RemoteAgent.RunnerReply> RunLlmAsync(RemoteExecRequest
                 settingsFolder, runDir, AgentOs.RemoteAgent.ScopedWriteGuard.CurrentGuardCommand());
             guardLedger = AgentOs.RemoteAgent.ScopedWriteGuard.LedgerPath(settingsFolder, runDir);
             Directory.CreateDirectory(runTemp!);
+            // Before the run's first shell: Git Bash's /tmp stays the member's, not this run's temp folder.
+            KeepTmp();
             args = [.. args, "--settings", guardSettings];
         }
 
@@ -455,7 +466,7 @@ static async Task<AgentOs.RemoteAgent.RunnerReply> RunLlmAsync(RemoteExecRequest
             psi.Environment[AgentOs.RemoteAgent.ScopedWriteGuard.RunDirVariable] = runDir;
             psi.Environment[AgentOs.RemoteAgent.ScopedWriteGuard.RunTempVariable] = runTemp;
             psi.Environment[AgentOs.RemoteAgent.ScopedWriteGuard.LedgerVariable] = guardLedger;
-            // Temp files of the run (a test log, Git Bash's /tmp) land in the run's own temp folder and go with it.
+            // Temp files of the run (a test log, a tool's own files) land in the run's own temp folder and go with it.
             psi.Environment["TEMP"] = runTemp;
             psi.Environment["TMP"] = runTemp;
             psi.Environment["TMPDIR"] = runTemp;

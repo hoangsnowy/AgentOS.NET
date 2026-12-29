@@ -73,8 +73,9 @@ only — the lab and most members run native Windows — and it restricts the ne
      `sh -c` / `bash -lc` / `-c --`, `pwsh -Command` / `-EncodedCommand` (decoded) / `-File`, `cmd /c`, `iex`,
      Start-Process, `find -exec`, `xargs`, `npm exec` / `npx` / `pnpm dlx` / `yarn dlx|exec|node`;
    - follows `cd` (also `cd -`, and `cd "$(git rev-parse --show-toplevel)"`) from the session's `cwd`, expands the
-     variables it can vouch for (`$TEMP` / `$TMP` / `$TMPDIR` / `$env:TEMP`, `$AGENTOS_RUN_DIR`, `$PWD`, `$HOME`; Git
-     Bash's `/tmp` on Windows = the run's temp), resolves every write target (`~`, Git Bash `/c/…`, `..`, attached
+     variables it can vouch for (`$TMPDIR` / `$AGENTOS_RUN_TMP` / `$AGENTOS_RUN_DIR` / `$PWD` / `$HOME`; in PowerShell the
+     environment's need `$env:`, since `$TMPDIR` alone is an empty variable there; none that the command may set itself;
+     `/tmp` is never the run's, see 4), resolves every write target (`~`, Git Bash `/c/…`, `..`, attached
      short values like `tar -C../x`, `curl -so../x`, `dotnet -o:../x`, MSBuild `-p:OutputPath=…`) and blocks (exit 2,
      reason to the agent) when one is outside the run folder and its temp folder: file tools' paths, redirections,
      file-writing commands' operands, `cd` out, anything run from outside, git `-C`/`--git-dir`/`--work-tree`/
@@ -101,6 +102,22 @@ only — the lab and most members run native Windows — and it restricts the ne
    while runs were in flight and is not one of the runner's own names (`yyyyMMdd-HHmmss-<id>`, its `.parked` marker, its
    `.tmp` folder) is removed when the last of those runs ends, and logged. Under a custom `REMOTE_AGENT_WORKROOT`
    (which may be shared) it is only reported. Run temp folders a crashed runner left are removed at the next start.
+4. **Git Bash's `/tmp` stays the member's** (`GitBashTmp.cs`, Windows). Git Bash has one `/tmp` for all of a user's Git Bash
+   programs: the first to start maps it to its own `TEMP`, the others take that over until the last one has exited. This ADR
+   first took `/tmp` for the run's temp folder, because the CLI's `TEMP` is. That only holds while no other Git Bash program
+   runs. Otherwise a run's `/tmp/x` was a file in the member's temp folder that the guard had allowed; and when the run's
+   shell came first, the member's own windows had the run's folder as `/tmp` and lost it, with what they had put there, when
+   the run ended (found on the lab, 2026-12-29). So the runner keeps one small Git Bash program (`cat`, waiting for input)
+   running with the member's own `TEMP` for as long as it runs itself, from the Git that Claude Code uses, and asks what `/tmp`
+   is before it relies on it. A folder another program set earlier isn't kept alive: the runner says which one it is, and
+   looks again every five minutes and before each run. The guard refuses `/tmp` on every system. Closing the runner frees the
+   program (for an update of Git, say).
+5. **A refusal names the folders, as real paths.** The run folder and its temp folder with forward slashes mean the same in
+   Bash, in PowerShell and to a file tool. A variable doesn't: a file tool takes `$TMPDIR/x` for a folder of that name (and is
+   refused), PowerShell for `/x`.
+
+The guard was replayed over the 14,049 shell and file calls of the 834 runs on the lab before this change: 13 more are refused,
+all of them writes to `/tmp`; 96 that had been refused for nothing pass (`curl -o /dev/null`, a test runner's own `-g`).
 
 ## Consequences
 

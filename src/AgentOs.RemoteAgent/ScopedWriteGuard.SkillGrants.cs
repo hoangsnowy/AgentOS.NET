@@ -89,7 +89,7 @@ internal static partial class ScopedWriteGuard
     internal static string? CheckSkillGrant(string tool, JsonElement toolInput, string? path, string cwd, GuardContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        if (string.IsNullOrWhiteSpace(path) || Resolve(path, cwd, ctx.TempDir) is not { } full || !IsProjectSkill(full, ctx.RunDir))
+        if (string.IsNullOrWhiteSpace(path) || Resolve(path, cwd) is not { } full || !IsProjectSkill(full, ctx.RunDir))
         {
             return null;
         }
@@ -172,7 +172,7 @@ internal static partial class ScopedWriteGuard
     private static string? CopyIntoSkill(string program, List<ShellWords.Word> operands, string cwd, GuardContext ctx)
     {
         if (!CopyCommands.Contains(program)) { return null; }
-        var resolved = operands.Select(o => Expand(o, cwd, ctx) is { } t ? Resolve(t, cwd, ctx.TempDir) : null).ToList();
+        var resolved = operands.Select(o => Expand(o, cwd, ctx) is { } t ? Resolve(t, cwd) : null).ToList();
         if (!resolved.Exists(r => r is not null && InSkillsTree(r, ctx.RunDir))) { return null; }
         for (var i = 0; i < resolved.Count; i++)
         {
@@ -232,8 +232,8 @@ internal static partial class ScopedWriteGuard
         {
             return "copy-in gets a computed path, so what it copies can't be checked — name the file and the destination.";
         }
-        if (Resolve(dst, cwd, ctx.TempDir) is not { } dstFull || !IsProjectSkill(dstFull, ctx.RunDir)) { return null; }
-        if (Resolve(src, cwd, ctx.TempDir) is not { } srcFull || ReadSkillFile(srcFull) is not { } content)
+        if (Resolve(dst, cwd) is not { } dstFull || !IsProjectSkill(dstFull, ctx.RunDir)) { return null; }
+        if (Resolve(src, cwd) is not { } srcFull || ReadSkillFile(srcFull) is not { } content)
         {
             return $"copy-in: '{args[0].Text}' can't be read, so what it would put into the skill can't be checked.";
         }
@@ -278,7 +278,7 @@ internal static partial class ScopedWriteGuard
     private static IEnumerable<string> ProjectSkillFiles(string cwd, GuardContext ctx)
     {
         var roots = new List<string>();
-        var here = Resolve(cwd, ctx.RunDir, ctx.TempDir);
+        var here = Resolve(cwd, ctx.RunDir);
         while (here is not null && IsInside(here, ctx.RunDir))
         {
             roots.Add(here);
