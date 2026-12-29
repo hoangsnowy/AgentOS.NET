@@ -194,8 +194,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         var tasks = new BoardTaskService(scopes, Substitute.For<ISessionRunFeed>(), stops, Options.Create(new PipelineOptions()));
         var log = new OrchestratorLog(scopes, NullLogger<OrchestratorLog>.Instance);
         var retrospectives = new RetrospectiveService(scopes, tasks, log, NullLogger<RetrospectiveService>.Instance);
-        var limits = Substitute.For<IPlanLimits>();
-        limits.Current(Arg.Any<string>(), Arg.Any<string>()).Returns((PlanLimitHold?)null);
+        var limits = Substitute.For<IPlanLimits>();   // no plan limit: Current answers null
         _orchestrator = new ProjectOrchestrator(scopes, tasks, stops, _broker, log, NullLogger<ProjectOrchestrator>.Instance,
             new PreviewService(Substitute.For<IRunnerPreviewBroker>(), scopes),
             new TicketWorkflowRunner(scopes, tasks, log, NullLogger<TicketWorkflowRunner>.Instance, retrospectives, limits, _broker),
