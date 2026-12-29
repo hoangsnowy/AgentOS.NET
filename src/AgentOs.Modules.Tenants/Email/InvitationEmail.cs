@@ -20,6 +20,7 @@ public static class InvitationEmail
               <h2 style="font-size:18px;margin:0 0 12px">You're invited to AgentOS.NET</h2>
               <p style="font-size:14px;line-height:1.5;color:#334155">
                 You've been invited to join the <strong>{0}</strong> workspace as <strong>{1}</strong>.
+                Sign up with the email address this message was sent to.
               </p>
               <p style="margin:20px 0">
                 <a href="{2}" style="display:inline-block;background:#3daee9;color:#fff;text-decoration:none;
@@ -33,7 +34,7 @@ public static class InvitationEmail
 
         var text = string.Format(
             CultureInfo.InvariantCulture,
-            "You're invited to join the {0} workspace on AgentOS.NET as {1}.\nAccept the invitation: {2}",
+            "You're invited to join the {0} workspace on AgentOS.NET as {1}.\nSign up with the email address this message was sent to.\nAccept the invitation: {2}",
             tenantId, role, acceptUrl);
 
         return (subject, html, text);

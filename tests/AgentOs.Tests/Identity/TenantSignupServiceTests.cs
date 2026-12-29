@@ -141,7 +141,6 @@ public sealed class TenantSignupServiceTests
         preview.Id.ShouldBe(minted.Id);
         preview.TenantId.ShouldBe("acme");
         preview.Role.ShouldBe("admin");
-        preview.Email.ShouldBe("Bob@X.test");
         preview.Status.ShouldBe(InvitationStatus.Pending);
         preview.CanAccept.ShouldBeTrue();
     }
@@ -262,6 +261,126 @@ public sealed class TenantSignupServiceTests
         await svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token));
         (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeFalse();    // used: nothing to revoke
         (await svc.ListInvitationsAsync("acme")).Single().Status.ShouldBe(InvitationStatus.Accepted);
+    }
+
+    // #337: an administrator revokes while the account is being made. The revoke wins: the account goes again, the link stays
+    // dead, and both sides are on the trail.
+    [Fact]
+    public async Task RevokeInvitationAsync_WhileTheAccountIsBeingMade_Wins_AndTheAccountIsDeleted()
+    {
+        var (svc, kc, _, audit, _) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        var revoked = false;
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default).ReturnsForAnyArgs(async _ =>
+        {
+            revoked = await svc.RevokeInvitationAsync("acme", invite.Id, Admin);
+            return "kc-bob";
+        });
+
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+
+        revoked.ShouldBeTrue();
+        error.Message.ShouldBe(InvitationRules.Describe(InvitationAcceptance.Revoked));
+        await kc.Received(1).DeleteUserAsync("kc-bob", CancellationToken.None);
+        (await svc.ListInvitationsAsync("acme")).Single().Status.ShouldBe(InvitationStatus.Revoked);
+        audit.Entries.ShouldContain(e => e.Action == AuditActions.InvitationRevoked && e.UserId == "admin-1" && e.Target!.EndsWith(",while_accepting", StringComparison.Ordinal));
+        audit.Entries.ShouldContain(e => e.Action == AuditActions.InvitationRefused && e.UserId == "kc-bob" && e.Target!.EndsWith("reason=revoked_while_accepting", StringComparison.Ordinal));
+        audit.Actions.ShouldNotContain(AuditActions.InvitationAccepted);
+        audit.Actions.ShouldNotContain(AuditActions.SignupCompleted);
+    }
+
+    // The bug itself: the account could not be made, and giving the invitation back undid the revoke.
+    [Fact]
+    public async Task RevokeInvitationAsync_WhileAnAcceptThatFails_IsNotUndoneByTheGiveBack()
+    {
+        var (svc, kc, _, _, _) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default).ReturnsForAnyArgs<Task<string>>(async _ =>
+        {
+            (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeTrue();
+            throw new InvalidOperationException("Keycloak create-user failed (409): User exists with same username");
+        });
+
+        await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("taken", "bob@acme.test", invite.Token)));
+
+        (await svc.PreviewInvitationAsync(invite.Token))!.Status.ShouldBe(InvitationStatus.Revoked);
+        var again = await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+        again.Message.ShouldBe(InvitationRules.Describe(InvitationAcceptance.Revoked));
+        await kc.DidNotReceiveWithAnyArgs().DeleteUserAsync(default!);
+    }
+
+    // Deleting the account failed as well (an HttpClient timeout is an OperationCanceledException): the invitee still hears
+    // "withdrawn", and the trail names the account somebody has to remove.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevokeInvitationAsync_WhileAccepting_AccountCannotBeDeleted_TheTrailNamesIt(bool timeout)
+    {
+        var (svc, kc, _, audit, _) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default).ReturnsForAnyArgs(async _ =>
+        {
+            await svc.RevokeInvitationAsync("acme", invite.Id, Admin);
+            return "kc-bob";
+        });
+        kc.DeleteUserAsync(default!).ThrowsAsyncForAnyArgs(timeout ? new TaskCanceledException("timeout") : new InvalidOperationException("Keycloak is down"));
+
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+
+        error.Message.ShouldBe(InvitationRules.Describe(InvitationAcceptance.Revoked));
+        audit.Entries.ShouldContain(e => e.Action == AuditActions.InvitationRefused && e.UserId == "kc-bob"
+            && e.Target!.EndsWith("reason=revoked_while_accepting_account_left", StringComparison.Ordinal));
+    }
+
+    // Keycloak never answered: an account may exist, so for the administrator the invitation is used, not revocable.
+    [Fact]
+    public async Task RevokeInvitationAsync_LongAfterAnAcceptThatNeverFinished_ReturnsFalse()
+    {
+        var (svc, kc, _, _, clock) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default).ThrowsAsyncForAnyArgs(new TaskCanceledException("timeout"));
+        await Should.ThrowAsync<OperationCanceledException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+
+        clock.Advance(InvitationRules.AcceptInProgress);
+
+        (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeFalse();
+        (await svc.PreviewInvitationAsync(invite.Token))!.Status.ShouldBe(InvitationStatus.Accepted);
+    }
+
+    // #337: a used link hammered from outside leaves one row an hour in a trail nobody can delete from.
+    [Fact]
+    public async Task SignupAsync_RefusedOverAndOver_AuditsOneRowPerHour_ThatSaysHowMany()
+    {
+        var (svc, _, _, audit, clock) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(5), Admin);
+        await svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token));
+
+        for (var i = 0; i < 40; i++) { await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join($"eve{i}", "bob@acme.test", invite.Token))); }
+        Refusals().ShouldHaveSingleItem().ShouldEndWith("reason=AlreadyUsed");
+
+        clock.Advance(InvitationAttempts.Window);
+        await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("eve", "bob@acme.test", invite.Token)));
+        Refusals().Count.ShouldBe(2);
+        Refusals()[1].ShouldEndWith("reason=AlreadyUsed,unrecorded_before=39");
+
+        List<string> Refusals() => [.. audit.Entries.Where(e => e.Action == AuditActions.InvitationRefused).Select(e => e.Target!)];
+    }
+
+    // #337: whoever holds the link can't read the address from it, nor try addresses without end.
+    [Fact]
+    public async Task Invitation_LinkHolder_NeitherReadsNorGuessesTheAddress()
+    {
+        var (svc, kc, _, _, clock) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(5), Admin);
+
+        JsonSerializer.Serialize(await svc.PreviewInvitationAsync(invite.Token), WebJson).ShouldNotContain("bob", Case.Insensitive);
+        for (var i = 0; i < InvitationAttempts.MaxWrongAddresses; i++) { await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("eve", $"b{i}@acme.test", invite.Token))); }
+        var closed = await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("eve", "bob@acme.test", invite.Token)));
+
+        closed.Message.ShouldBe(InvitationRules.Describe(InvitationAcceptance.TooManyTries));
+        await kc.DidNotReceiveWithAnyArgs().CreateUserAsync(default!, default!, default!, default!, default);
+        clock.Advance(InvitationAttempts.Window);
+        (await svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token))).Mode.ShouldBe(SignupMode.Invite);
     }
 
     [Fact]

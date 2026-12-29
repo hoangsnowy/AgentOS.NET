@@ -97,8 +97,9 @@ public enum InvitationStatus
     Expired = 3,
 }
 
-/// <summary>An invitation link, decoded and looked up. The page pre-fills the (bound) email from it.</summary>
-public sealed record InvitationPreview(Guid Id, string TenantId, string Role, string Email, DateTimeOffset ExpiresAtUtc, InvitationStatus Status)
+/// <summary>An invitation link, decoded and looked up. Whoever holds the link sees this, so it does not say which address the
+/// invitation was sent to: the invitee types it (#337).</summary>
+public sealed record InvitationPreview(Guid Id, string TenantId, string Role, DateTimeOffset ExpiresAtUtc, InvitationStatus Status)
 {
     /// <summary>True when the invitation can still be accepted.</summary>
     public bool CanAccept => Status == InvitationStatus.Pending;

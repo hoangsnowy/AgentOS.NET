@@ -96,7 +96,7 @@ public sealed class TenantsModule : IModule, IEndpointModule, IInitializableModu
         var connectionString = configuration.GetConnectionString("DefaultConnection");
         if (!string.IsNullOrWhiteSpace(connectionString))
         {
-            // GAP-11/11b/14: tenants.audit_events and tenants.invitations are under RLS (ADR-0012 stage 2), and the app
+            // GAP-11/11b/14, #337: audit_events, invitations and api_tokens are under RLS (ADR-0012 stage 2), and the app
             // role may only append to the audit trail — every connection runs as the restricted role.
             services.AddDbContext<TenantsDbContext>(opt =>
                 opt.UseNpgsql(connectionString, npg =>

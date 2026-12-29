@@ -7,7 +7,9 @@
 //   the expiry can't race it) → create the Keycloak account (under CancellationToken.None: the claim is the point of no
 //   return) → bind the account to the row. The claim is given back only when Keycloak refused and no account exists
 //   (KeycloakAdminClient deletes a half-made one before throwing); a cancelled or left-behind creation keeps the
-//   invitation used so one link can never yield two accounts. Every refused or failed attempt is audited.
+//   invitation used so one link can never yield two accounts. A revoke that lands while the account is being made wins:
+//   the account is deleted again (#337). Refused and failed attempts are audited, one row per reason and hour, and wrong
+//   addresses are limited (InvitationAttempts).
 // Tokens minted before this change (purpose …Invitation.v1: stateless and reusable) no longer open — re-invite.
 
 using System;
@@ -43,6 +45,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
     private readonly AgentOs.Domain.Configuration.ISettings? _settings;
     private readonly IInvitationStore _invitations;
     private readonly TimeProvider _clock;
+    private readonly InvitationAttempts _attempts;
 
     public TenantSignupService(
         ITenantsRepository repo,
@@ -52,7 +55,8 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         ILogger<TenantSignupService> logger,
         AgentOs.Domain.Configuration.ISettings? settings = null,
         IInvitationStore? invitations = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        InvitationAttempts? attempts = null)
     {
         ArgumentNullException.ThrowIfNull(dp);
         _repo = repo;
@@ -62,6 +66,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         _settings = settings;
         _invitations = invitations ?? new InMemoryInvitationStore();
         _clock = clock ?? TimeProvider.System;
+        _attempts = attempts ?? InvitationAttempts.Shared;
         _protector = dp.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector();
     }
 
@@ -191,10 +196,10 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         var invitation = await _invitations.GetAsync(payload.TenantId, payload.Id, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException(InvitationRules.Describe(InvitationAcceptance.NotFound));
 
-        var check = InvitationRules.CheckAcceptance(invitation.StatusAt(_clock.GetUtcNow()), invitation.EmailNormalized, request.Email);
+        var check = _attempts.Check(invitation, request.Email, _clock.GetUtcNow());
         if (check != InvitationAcceptance.Ok)
         {
-            await RefusedAsync(invitation, check, ct).ConfigureAwait(false);
+            await RefusedAsync(invitation, check.ToString(), ct).ConfigureAwait(false);
             throw new InvalidOperationException(InvitationRules.Describe(check));
         }
         _ = await _repo.GetAsync(invitation.TenantId, ct).ConfigureAwait(false)
@@ -207,7 +212,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
             var now = await _invitations.GetAsync(invitation.TenantId, invitation.Id, ct).ConfigureAwait(false);
             var why = now is null ? InvitationAcceptance.NotFound : InvitationRules.ForStatus(now.StatusAt(_clock.GetUtcNow()));
             why = why == InvitationAcceptance.Ok ? InvitationAcceptance.AlreadyUsed : why;
-            await RefusedAsync(invitation, why, ct).ConfigureAwait(false);
+            await RefusedAsync(invitation, why.ToString(), ct).ConfigureAwait(false);
             throw new InvalidOperationException(InvitationRules.Describe(why));
         }
 
@@ -246,18 +251,15 @@ internal sealed partial class TenantSignupService : ITenantSignupService
             _logger.LogError(ex,
                 "Invitation {InvitationId} was used, but creating the account did not finish cleanly (user {UserId}); it stays used.",
                 invitation.Id, LogSafe.Scrub(userId ?? "unknown"));
+            if (userId is not null) { _ = await BindQuietlyAsync(invitation, userId).ConfigureAwait(false); }
             await AuditQuietlyAsync(invitation, "account_unrecorded", userId).ConfigureAwait(false);
             throw;
         }
 
-        try
+        if (!await BindQuietlyAsync(invitation, kcUserId).ConfigureAwait(false))
         {
-            await _invitations.CompleteAsync(invitation.TenantId, invitation.Id, kcUserId, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // The account exists and the invitation stays consumed; only the link to the account is missing.
-            _logger.LogWarning(ex, "Invitation {InvitationId} was used, but recording the account it created failed.", invitation.Id);
+            await TakeBackAsync(invitation, kcUserId).ConfigureAwait(false);
+            throw new InvalidOperationException(InvitationRules.Describe(InvitationAcceptance.Revoked));
         }
 
         var at = _clock.GetUtcNow();
@@ -268,6 +270,43 @@ internal sealed partial class TenantSignupService : ITenantSignupService
             Guid.NewGuid(), invitation.TenantId, kcUserId, AuditActions.InvitationAccepted,
             Target: $"id={invitation.Id:N},role={invitation.Role},email={invitation.Email}", IpAddress: null, UserAgent: null, TimestampUtc: at), ct).ConfigureAwait(false);
         return new TenantSignupOutcome(invitation.TenantId, kcUserId, SignupMode.Invite);
+    }
+
+    // Bind the account to the invitation. False only when an administrator revoked it while the account was being made.
+    private async Task<bool> BindQuietlyAsync(InvitationRecord invitation, string userId)
+    {
+        try
+        {
+            return await _invitations.CompleteAsync(invitation.TenantId, invitation.Id, userId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The account exists and the invitation stays consumed; only the link to the account is missing.
+            _logger.LogWarning(ex, "Invitation {InvitationId} was used, but recording the account it created failed.", invitation.Id);
+            return true;
+        }
+    }
+
+    // The invitation was revoked while its account was being made: the administrator's decision stands, the account goes.
+    private async Task TakeBackAsync(InvitationRecord invitation, string userId)
+    {
+        var reason = "revoked_while_accepting";
+        try
+        {
+            await _kc.DeleteUserAsync(userId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) { AccountLeft(ex); }   // no token was passed: an HttpClient timeout
+        catch (Exception ex) when (ex is not OperationCanceledException) { AccountLeft(ex); }
+        await AuditQuietlyAsync(invitation, reason, userId).ConfigureAwait(false);
+
+        // The one case in which somebody has to act, so the log says what to do and the audit row names the account.
+        void AccountLeft(Exception ex)
+        {
+            reason = "revoked_while_accepting_account_left";
+            _logger.LogError(ex,
+                "Invitation {InvitationId} was revoked while it was being used, and deleting the account it had just made failed. Remove user {UserId} by hand.",
+                invitation.Id, LogSafe.Scrub(userId));
+        }
     }
 
     private async Task ReleaseQuietlyAsync(InvitationRecord invitation)
@@ -288,10 +327,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
     {
         try
         {
-            await _audit.WriteAsync(new AuditEntry(
-                Guid.NewGuid(), invitation.TenantId, userId, AuditActions.InvitationRefused,
-                Target: $"id={invitation.Id:N},reason={reason}", IpAddress: null, UserAgent: null,
-                TimestampUtc: _clock.GetUtcNow()), CancellationToken.None).ConfigureAwait(false);
+            await RefusedAsync(invitation, reason, CancellationToken.None, userId).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -299,10 +335,18 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         }
     }
 
-    private Task RefusedAsync(InvitationRecord invitation, InvitationAcceptance why, CancellationToken ct)
-        => _audit.WriteAsync(new AuditEntry(
-            Guid.NewGuid(), invitation.TenantId, UserId: null, AuditActions.InvitationRefused,
-            Target: $"id={invitation.Id:N},reason={why}", IpAddress: null, UserAgent: null, TimestampUtc: _clock.GetUtcNow()), ct);
+    // A refusal that names an account always gets its row: somebody may have to look for that account.
+    private async Task RefusedAsync(InvitationRecord invitation, string reason, CancellationToken ct, string? userId = null)
+    {
+        var now = _clock.GetUtcNow();
+        _logger.LogInformation("Invitation {InvitationId} refused: {Reason}.", invitation.Id, reason);
+        var unrecorded = 0;
+        if (userId is null && !_attempts.ShouldAudit(invitation.Id, reason, now, out unrecorded)) { return; }
+        await _audit.WriteAsync(new AuditEntry(
+            Guid.NewGuid(), invitation.TenantId, userId, AuditActions.InvitationRefused,
+            Target: $"id={invitation.Id:N},reason={reason}{(unrecorded > 0 ? $",unrecorded_before={unrecorded}" : string.Empty)}",
+            IpAddress: null, UserAgent: null, TimestampUtc: now), ct).ConfigureAwait(false);
+    }
 
     public async Task<InvitationToken> CreateInvitationAsync(
         string tenantId, string role, string email, TimeSpan ttl, AuditActor actor, CancellationToken ct = default)
@@ -348,7 +392,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         var invitation = await _invitations.GetAsync(payload.TenantId, payload.Id, ct).ConfigureAwait(false);
         return invitation is null
             ? null
-            : new InvitationPreview(invitation.Id, invitation.TenantId, invitation.Role, invitation.Email, invitation.ExpiresAtUtc,
+            : new InvitationPreview(invitation.Id, invitation.TenantId, invitation.Role, invitation.ExpiresAtUtc,
                 invitation.StatusAt(_clock.GetUtcNow()));
     }
 
@@ -374,7 +418,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
         var invitation = await _invitations.GetAsync(tenantId, invitationId, ct).ConfigureAwait(false);
         await _audit.WriteAsync(new AuditEntry(
             Guid.NewGuid(), tenantId, actor.UserId, AuditActions.InvitationRevoked,
-            Target: $"id={invitationId:N}{(invitation is null ? string.Empty : $",email={invitation.Email}")}",
+            Target: $"id={invitationId:N}{(invitation is null ? string.Empty : $",email={invitation.Email}")}{(invitation?.AcceptedAtUtc is null ? string.Empty : ",while_accepting")}",
             actor.IpAddress, actor.UserAgent, now), ct).ConfigureAwait(false);
         return true;
     }

@@ -216,6 +216,7 @@ internal sealed partial class ApiTokenService(
             CreatedAtUtc = now,
             ExpiresAtUtc = now.AddDays(request.ExpiresInDays),
         };
+        using var bound = RowLevelSecurity.TenantScopeIfUnbound(request.TenantId);
         db.ApiTokens.Add(entity);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(new AuditEntry(Guid.NewGuid(), request.TenantId, actor.Name, AuditActions.ApiTokenCreated,
@@ -226,6 +227,7 @@ internal sealed partial class ApiTokenService(
     public async Task<IReadOnlyList<ApiTokenInfo>> ListAsync(string tenantId, ApiTokenActor viewer, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(viewer);
+        using var bound = RowLevelSecurity.TenantScopeIfUnbound(tenantId);
         var query = db.ApiTokens.AsNoTracking().Where(t => t.TenantId == tenantId);
         if (!viewer.IsAdmin)
         {
@@ -239,6 +241,7 @@ internal sealed partial class ApiTokenService(
     public async Task<bool> RevokeAsync(string tenantId, Guid id, ApiTokenActor actor, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        using var bound = RowLevelSecurity.TenantScopeIfUnbound(tenantId);
         var entity = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == id && t.TenantId == tenantId, ct).ConfigureAwait(false);
         if (entity is null || entity.RevokedAtUtc is not null) { return false; }
         var own = entity.Kind == ApiTokenKind.Personal && actor.UserId is { Length: > 0 } && entity.OwnerUserId == actor.UserId;
@@ -254,6 +257,7 @@ internal sealed partial class ApiTokenService(
         string reason = ApiTokenRevokeReasons.OwnerRemoved, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(ownerUserId);
+        using var bound = RowLevelSecurity.TenantScopeIfUnbound(tenantId);
         var rows = await db.ApiTokens
             .Where(t => t.TenantId == tenantId && t.Kind == ApiTokenKind.Personal && t.OwnerUserId == ownerUserId && t.RevokedAtUtc == null)
             .ToListAsync(ct).ConfigureAwait(false);
@@ -279,8 +283,12 @@ internal sealed partial class ApiTokenService(
     public async Task<ApiTokenIdentity?> ValidateAsync(string token, ApiTokenUse? use = null, CancellationToken ct = default)
     {
         if (ApiTokenFormat.PrefixOf(token) is not { } prefix) { return null; }
-        // The token is the credential: this lookup runs before any tenant is known (auth), across tenants by design.
-        var entity = await db.ApiTokens.IgnoreQueryFilters().FirstOrDefaultAsync(t => t.Prefix == prefix, ct).ConfigureAwait(false);
+        // The token is the credential: this one lookup runs before any tenant is known (auth), across tenants by design.
+        ApiTokenEntity? entity;
+        using (RowLevelSecurity.PlatformScope("api-token-lookup"))
+        {
+            entity = await db.ApiTokens.FirstOrDefaultAsync(t => t.Prefix == prefix, ct).ConfigureAwait(false);
+        }
         if (entity is null)
         {
             _ = ApiTokenFormat.HashEquals(ApiTokenFormat.Hash(token, DummySalt), ApiTokenFormat.Hash(token, DummySalt));
