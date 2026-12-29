@@ -134,7 +134,7 @@ The 5 agents depend only on `ILlmClient` (Domain). The factory resolves a keyed 
 flowchart LR
   Agent["Pipeline agent<br/>(LlmAgentBase)"] --> Factory["ILlmClientFactory<br/>Create(name) / CreateDefault()"]
 
-  Factory -->|"key 'Claude'"| Claude["PooledChatLlmClient<br/>(Anthropic.SDK)"]
+  Factory -->|"key 'Claude'"| Claude["PooledChatLlmClient<br/>(Anthropic)"]
   Factory -->|"key 'AzureOpenAI'"| AOAI["PooledChatLlmClient<br/>(Azure.AI.OpenAI)"]
   Factory -->|"key 'MAF'"| MAF["Microsoft Agent Framework"]
   Factory -->|"key 'RemoteAgent'"| RA["RemoteAgentLlmClient<br/>→ SignalR → dev machine"]

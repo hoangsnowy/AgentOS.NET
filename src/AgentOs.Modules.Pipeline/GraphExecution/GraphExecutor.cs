@@ -704,11 +704,11 @@ public sealed class GraphExecutor : IGraphExecutor
             var prompt = $"{question}\n\nContext: {Truncate(ResolveInput(node.Input, s), 1500)}"
                 + $"\n\nReply with exactly one of: {string.Join(", ", routes)}";
             var opt = await OrchestratorProfileAsync(ct).ConfigureAwait(false);
-            var request = new LlmRequest(sys, prompt, opt.Model, opt.Temperature, opt.MaxTokens);
+            // One word is wanted, so a longer answer that was cut off can still hold it (RouteFrom).
+            var request = new LlmRequest(sys, prompt, opt.Model, opt.Temperature, opt.MaxTokens) { AcceptIncomplete = true };
             request.Validate();
-            var response = await _llmFactory.Create(opt.Provider).SendAsync(request, ct).ConfigureAwait(false);
-            RecordLlmSpend(s, node, response);
-            var match = MatchRoute(response.Content, routes);
+            var response = await AskAsync(node, s, opt.Provider, request, ct).ConfigureAwait(false);
+            var match = RouteFrom(response, routes);
             if (match is not null)
             {
                 chosen = match;
@@ -723,6 +723,15 @@ public sealed class GraphExecutor : IGraphExecutor
         WriteOut(node, s, chosen);
         return $"→ {chosen}";
     }
+
+    // A complete reply names its route. One that was cut off does only when it names a single one: "reject and approve are both
+    // possible, but" decides nothing. A refusal ("I can't approve this") never does.
+    internal static string? RouteFrom(LlmResponse reply, List<string> routes) => reply.Stop switch
+    {
+        LlmStop.Completed => MatchRoute(reply.Content, routes),
+        LlmStop.OutputLimit when routes.Where(r => MatchRoute(reply.Content, [r]) is not null).ToList() is [var only] => only,
+        _ => null,
+    };
 
     // Pick the route an LLM reply names. Tiered so a route that is a substring of another (e.g. "no" vs
     // "now", "pass" vs "passfail") is never mis-selected: exact match → whole-word match → longest substring.
@@ -783,7 +792,7 @@ public sealed class GraphExecutor : IGraphExecutor
 
     private async ValueTask<string?> RunRequirementAsync(GraphState s, CancellationToken ct)
     {
-        s.Spec = await _requirement.RunAsync(s.Story, ct).ConfigureAwait(false);
+        s.Spec = await PaidAsync(s, "KC1", () => _requirement.RunAsync(s.Story, ct)).ConfigureAwait(false);
         s.Bag["spec"] = s.Spec.Title;
         RecordAgentSpend(s, "RequirementAgent", "KC1", s.Spec.Metrics);
         return Metric(s.Spec.Metrics);
@@ -793,7 +802,7 @@ public sealed class GraphExecutor : IGraphExecutor
     {
         s.IncrementIteration();   // a coding pass starts each iteration of the QA loop
         EnsureSpec(s);
-        s.Code = await _coding.RunAsync(s.Spec!, s.LastQa, ct).ConfigureAwait(false);
+        s.Code = await PaidAsync(s, "KC2", () => _coding.RunAsync(s.Spec!, s.LastQa, ct)).ConfigureAwait(false);
         s.Bag["code"] = $"{s.Code.Files.Count} files";
         RecordAgentSpend(s, "CodingAgent", "KC2", s.Code.Metrics);
         return Metric(s.Code.Metrics);
@@ -803,7 +812,7 @@ public sealed class GraphExecutor : IGraphExecutor
     {
         EnsureSpec(s);
         EnsureCode(s, "Testing");
-        s.Tests = await _testing.RunAsync(s.Spec!, s.Code!, s.LastQa, ct).ConfigureAwait(false);
+        s.Tests = await PaidAsync(s, "KC3", () => _testing.RunAsync(s.Spec!, s.Code!, s.LastQa, ct)).ConfigureAwait(false);
         s.Bag["tests"] = $"{s.Tests.TotalCount} tests";
         RecordAgentSpend(s, "TestingAgent", "KC3", s.Tests.Metrics);
         return Metric(s.Tests.Metrics);
@@ -819,7 +828,7 @@ public sealed class GraphExecutor : IGraphExecutor
         {
             throw new LlmException("A QA node ran before a Testing node produced tests — wire a Testing node upstream first.");
         }
-        s.LastQa = await _qa.RunAsync(s.Spec!, s.Code!, s.Tests!, ct).ConfigureAwait(false);
+        s.LastQa = await PaidAsync(s, "KC5", () => _qa.RunAsync(s.Spec!, s.Code!, s.Tests!, ct)).ConfigureAwait(false);
         s.Bag["qa"] = s.LastQa.Score.ToString("0.00", CultureInfo.InvariantCulture);
         RecordAgentSpend(s, "QaAgent", "KC5", s.LastQa.Metrics);
         s.Bump(nodeId);
@@ -832,8 +841,7 @@ public sealed class GraphExecutor : IGraphExecutor
         var opt = await OrchestratorProfileAsync(ct).ConfigureAwait(false);
         var request = new LlmRequest(string.Empty, prompt, opt.Model, opt.Temperature, opt.MaxTokens);
         request.Validate();
-        var response = await _llmFactory.Create(opt.Provider).SendAsync(request, ct).ConfigureAwait(false);
-        RecordLlmSpend(s, node, response);
+        var response = await AskAsync(node, s, opt.Provider, request, ct).ConfigureAwait(false);
         WriteOut(node, s, response.Content);
         return $"{response.InputTokens}→{response.OutputTokens} tok · ${response.CostUsd.ToString("0.0000", CultureInfo.InvariantCulture)}";
     }
@@ -967,6 +975,23 @@ public sealed class GraphExecutor : IGraphExecutor
 
     // ---- spend metering (feeds the budget gate via run_metrics) ----
 
+    // A typed agent that fails (an answer that broke off, or that nobody could parse) returns no artifact to read its spend from,
+    // but its calls were paid for. It files each call in the run's sink; here that is read only when it failed.
+    private static async Task<T> PaidAsync<T>(GraphState s, string kcId, Func<Task<T>> run)
+    {
+        var calls = new System.Collections.Concurrent.ConcurrentBag<RunMetric>();
+        using var scope = MetricsContext.BeginScope(s.RunId, kcId, s.Iteration, calls);
+        try
+        {
+            return await run().ConfigureAwait(false);
+        }
+        catch (LlmException)
+        {
+            foreach (var call in calls) { s.Record(call); }
+            throw;
+        }
+    }
+
     // Record a typed-agent node's spend from its returned artifact metrics. KcId mirrors the pipeline
     // convention (KC1/KC2/KC3/KC5) so workflow spend lines up with pipeline spend in the cost dashboard.
     private void RecordAgentSpend(GraphState s, string agentName, string kcId, AgentMetrics m)
@@ -975,12 +1000,28 @@ public sealed class GraphExecutor : IGraphExecutor
             m.InputTokens, m.OutputTokens, m.Latency.TotalMilliseconds, m.CostUsd, true, null, _clock.GetUtcNow(),
             m.CacheReadTokens, m.CacheWriteTokens, m.ReasoningTokens) { Models = m.Models });
 
+    // One call of a node that talks to a model itself. An answer that can't be used was still paid for.
+    private async Task<LlmResponse> AskAsync(PlanNode node, GraphState s, string provider, LlmRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var response = await _llmFactory.Create(provider).SendAsync(request, ct).ConfigureAwait(false);
+            RecordLlmSpend(s, node, response, error: null);
+            return response;
+        }
+        catch (LlmIncompleteException ex)
+        {
+            RecordLlmSpend(s, node, ex.Response, ex.Message);
+            throw;
+        }
+    }
+
     // Record a raw-LLM / decision node's spend from its LlmResponse. These call the gateway directly (not
     // through a typed agent), so without this their tokens would never reach run_metrics.
-    private void RecordLlmSpend(GraphState s, PlanNode node, LlmResponse r)
+    private void RecordLlmSpend(GraphState s, PlanNode node, LlmResponse r, string? error)
         => s.Record(new RunMetric(
             s.RunId, "graph", 0, NodeLabel(node), r.Model, r.Provider,
-            r.InputTokens, r.OutputTokens, r.Latency.TotalMilliseconds, r.CostUsd, true, null, _clock.GetUtcNow(),
+            r.InputTokens, r.OutputTokens, r.Latency.TotalMilliseconds, r.CostUsd, error is null, error, _clock.GetUtcNow(),
             r.CacheReadTokens, r.CacheWriteTokens, r.ReasoningTokens) { Models = r.Models });
 
     // run_metrics.AgentName is capped at 64 chars; a node title can be longer, so clamp it.

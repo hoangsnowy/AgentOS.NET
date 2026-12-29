@@ -111,6 +111,12 @@ public sealed record LlmRequest(
     public string? ResumeOf { get; init; }
 
     /// <summary>
+    /// Take the answer even when it breaks off or is a refusal (<see cref="LlmResponse.Stop"/> says so) instead of an
+    /// <see cref="LlmIncompleteException"/>. For the connection test, which allows five tokens and only wants a sign of life.
+    /// </summary>
+    public bool AcceptIncomplete { get; init; }
+
+    /// <summary>
     /// Validates required values. Throws <see cref="System.ArgumentException"/> if invalid.
     /// </summary>
     public void Validate()

@@ -141,7 +141,8 @@ public sealed class MafChatClient : ILlmClient
             CacheReadTokens = usage.CacheRead,
             CacheWriteTokens = usage.CacheWrite,
             ReasoningTokens = usage.Reasoning,
-        };
+            Stop = AnswerStop.Of(response),
+        }.Usable(request);
     }
 
     // Maps a deployment alias to the canonical id fed to CostCalculator. Deployment names are arbitrary

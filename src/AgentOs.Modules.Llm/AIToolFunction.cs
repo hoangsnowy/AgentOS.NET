@@ -62,11 +62,15 @@ internal sealed class AIToolFunction : AIFunction
     public override string Description => _tool.Definition.Description;
     public override JsonElement JsonSchema => _schema;
 
+    /// <summary>True once the model has called the tool in this request (an adapter serves one request).</summary>
+    public bool WasInvoked { get; private set; }
+
     protected override async ValueTask<object?> InvokeCoreAsync(
         AIFunctionArguments arguments,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        WasInvoked = true;
 
         var inputDict = new Dictionary<string, object?>(arguments.Count, StringComparer.Ordinal);
         foreach (var kvp in arguments)

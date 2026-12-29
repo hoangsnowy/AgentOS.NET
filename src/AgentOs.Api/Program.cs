@@ -255,7 +255,7 @@ static async Task<IResult> LlmTestAsync([Microsoft.AspNetCore.Mvc.FromQuery(Name
     {
         var client = factory.Create(provider);
         var probe = requested is null
-            ? new LlmRequest("You are a connectivity probe.", "Reply with the single word: OK", model, 0.0, 5)
+            ? new LlmRequest("You are a connectivity probe.", "Reply with the single word: OK", model, 0.0, 5) { AcceptIncomplete = true }
             : LlmProbe.Request(provider, azureDeployment);
         var resp = await client.SendAsync(probe, ct).ConfigureAwait(false);
         // Report the provider that ANSWERED (client.Provider is the chain's primary, which is wrong under

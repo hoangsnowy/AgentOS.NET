@@ -2,6 +2,7 @@
 // severity/category/description. The agent must coalesce those to safe defaults rather than building a
 // QaIssue with null fields — a regression guard for the schema-less null-mapping bug.
 
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain;
@@ -9,8 +10,10 @@ using AgentOs.Domain.Code;
 using AgentOs.Domain.Llm;
 using AgentOs.Domain.Requirements;
 using AgentOs.Domain.Testing;
+using AgentOs.Modules.Pipeline.Metrics;
 using AgentOs.Tests.EndToEnd;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Shouldly;
 using Xunit;
 
@@ -39,6 +42,27 @@ public sealed class QaAgentTests
         issue.Category.ShouldBe("general");     // coalesced, not null
         issue.Description.ShouldBe("");          // coalesced, not null
         issue.Location.ShouldBe("src/Foo.cs");  // preserved
+    }
+
+    // The answer broke off at the token limit. Every specialist agent goes through this path: no half verdict, the reason in plain
+    // words, and what the call cost in the run's numbers.
+    [Fact]
+    public async Task RunAsync_AnswerBreaksOff_ThrowsTheReason_AndTheRunRecordsItsCost()
+    {
+        var llm = Substitute.For<ILlmClient>();
+        llm.SendAsync(Arg.Any<LlmRequest>(), Arg.Any<CancellationToken>())
+           .ThrowsAsync(new LlmIncompleteException(AgentTestHelpers.StubResponse("{\"score\":0.9,") with { Stop = LlmStop.OutputLimit }, 1_500));
+        var sink = new ConcurrentBag<RunMetric>();
+        using var run = MetricsContext.BeginScope("run-1", "KC5", sink: sink);
+
+        var error = await Should.ThrowAsync<LlmIncompleteException>(() => KcBenchHarness.BuildQa(llm).RunAsync(Spec(), Code(), Tests()));
+
+        error.Message.ShouldContain("limit of 1,500 output tokens");
+        var metric = sink.ShouldHaveSingleItem();
+        metric.Success.ShouldBeFalse();
+        metric.TokensOut.ShouldBe(50);
+        metric.CostUsd.ShouldBe(0.0001m);
+        metric.ErrorMessage.ShouldBe(error.Message);
     }
 
     [Fact]

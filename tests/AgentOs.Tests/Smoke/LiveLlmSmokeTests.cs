@@ -1,5 +1,5 @@
 // AgentOs.Tests/Smoke/LiveLlmSmokeTests.cs
-// Smoke test that calls the real LLM through the SDK-based gateway (Anthropic.SDK / Azure.AI.OpenAI).
+// Smoke test that calls the real LLM through the SDK-based gateway (Anthropic / Azure.AI.OpenAI).
 // Skipped by default; runs when RUN_LIVE_LLM=1 and an API key is present.
 
 using System;

@@ -4,7 +4,7 @@
 // Providers report usage differently; everything is normalised to the Microsoft.Extensions.AI convention
 // (cache reads/writes ⊂ InputTokenCount, reasoning ⊂ OutputTokenCount):
 //   • MEAI UsageDetails: CachedInputTokenCount / ReasoningTokenCount, already inside the input/output counts.
-//   • Anthropic (raw MessageResponse.Usage): input_tokens EXCLUDES cache_read_input_tokens and
+//   • Anthropic (raw Message.Usage): input_tokens EXCLUDES cache_read_input_tokens and
 //     cache_creation_input_tokens — the three are added to get the real prompt size.
 //   • AdditionalCounts: some adapters surface cache counts there (cache_read… / cache_creation…).
 //
@@ -55,12 +55,13 @@ public static class UsageReader
         }
 
         // Anthropic reports the cache classes beside input_tokens, not inside it.
-        if (raw is Anthropic.SDK.Messaging.MessageResponse { Usage: { } au })
+        if (raw is Anthropic.Models.Messages.Message { Usage: { } au })
         {
-            cacheRead = au.CacheReadInputTokens;
-            cacheWrite = au.CacheCreationInputTokens;
+            cacheRead = au.CacheReadInputTokens ?? 0;
+            cacheWrite = au.CacheCreationInputTokens ?? 0;
             input = au.InputTokens + cacheRead + cacheWrite;
             output = au.OutputTokens;
+            reasoning = au.OutputTokensDetails?.ThinkingTokens ?? reasoning;
         }
 
         if (usage is null && input == 0 && output == 0)
@@ -116,7 +117,8 @@ public static class UsageReader
 }
 
 /// <summary>Normalises each provider turn's usage (see <see cref="UsageReader"/>). Place it directly over the
-/// provider client, beneath function invocation, so tool-calling loops keep per-turn cache detail.</summary>
+/// provider client, beneath function invocation, so tool-calling loops keep per-turn cache detail — and so a turn that broke
+/// off never gets its tools run: its last call can be cut in the middle of a command.</summary>
 public sealed class UsageNormalizingChatClient(IChatClient inner) : DelegatingChatClient(inner)
 {
     /// <inheritdoc />
@@ -125,6 +127,14 @@ public sealed class UsageNormalizingChatClient(IChatClient inner) : DelegatingCh
     {
         var response = await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         response.Usage = UsageReader.Normalize(response.Usage, response.RawRepresentation);
+        if (AnswerStop.Of(response) != LlmStop.Completed)
+        {
+            // Without a call the tool loop ends here, with the usage of all its turns, and the gateway reports the stop.
+            foreach (var message in response.Messages)
+            {
+                message.Contents = [.. message.Contents.Where(c => c is not FunctionCallContent)];
+            }
+        }
         return response;
     }
 

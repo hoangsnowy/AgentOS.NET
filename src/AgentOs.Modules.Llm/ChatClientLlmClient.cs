@@ -91,6 +91,7 @@ public sealed class ChatClientLlmClient : ILlmClient
             CacheReadTokens = usage.CacheRead,
             CacheWriteTokens = usage.CacheWrite,
             ReasoningTokens = usage.Reasoning,
-        };
+            Stop = AnswerStop.Of(response),
+        }.Usable(request);
     }
 }

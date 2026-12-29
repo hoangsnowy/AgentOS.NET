@@ -89,7 +89,7 @@ public class PooledChatLlmClientTests
     }
 
     [Fact]
-    public async Task SendAsync_BadRequest_DoesNotFailOver_PropagatesRaw()
+    public async Task SendAsync_BadRequest_DoesNotFailOver_SaysWhyAsAnLlmException()
     {
         var router = new ApiKeyRouter(TimeProvider.System);
         var k2 = OkClient("ok");
@@ -104,8 +104,10 @@ public class PooledChatLlmClientTests
             SdkChatClients.IsRateLimited, _ => null, NullLogger.Instance, TimeSpan.FromMilliseconds(1),
             classifyError: SdkChatClients.Classify);
 
-        // A 400 is non-retryable — the same payload would just 400 on k2 — so it propagates without failover.
-        await Should.ThrowAsync<HttpRequestException>(() => client.SendAsync(new LlmRequest("s", "u", "m")));
+        // A 400 is non-retryable — the same payload would just 400 on k2 — so it ends without failover, in the one type agents catch.
+        var error = await Should.ThrowAsync<LlmException>(() => client.SendAsync(new LlmRequest("s", "u", "m")));
+        error.StatusCode.ShouldBe(400);
+        error.InnerException.ShouldBeOfType<HttpRequestException>();
         await k2.DidNotReceive().GetResponseAsync(
             Arg.Any<IEnumerable<ChatMessage>>(), Arg.Any<ChatOptions>(), Arg.Any<CancellationToken>());
     }

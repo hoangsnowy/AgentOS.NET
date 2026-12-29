@@ -1,5 +1,5 @@
-// An IChatClient decorator that also owns an underlying disposable resource. Anthropic.SDK exposes
-// its chat surface as AnthropicClient.Messages — taking that endpoint drops the AnthropicClient handle,
+// An IChatClient decorator that also owns an underlying disposable resource. Anthropic's SDK gives
+// its chat surface as AnthropicClient.AsIChatClient() — keeping only that drops the AnthropicClient handle,
 // leaking its HttpClient for the process lifetime (CodeQL cs/local-not-disposed at the factory site).
 // Wrapping keeps the owner alive and disposes it together with the inner client when the pool shuts down.
 

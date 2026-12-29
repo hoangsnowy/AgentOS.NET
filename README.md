@@ -329,7 +329,7 @@ Agents depend only on `ILlmClient`; `LlmClientFactory` resolves a keyed implemen
 
 | Provider | Backend | Owning module |
 |---|---|---|
-| `Claude` (alias `Anthropic`) | Anthropic SDK, pooled over multiple keys | `Modules.Llm` |
+| `Claude` (alias `Anthropic`) | Anthropic's official SDK, pooled over multiple keys | `Modules.Llm` |
 | `AzureOpenAI` | `Azure.AI.OpenAI`, pooled over multiple keys | `Modules.Llm` |
 | `OpenAI` · `Gemini` (alias `Google`) · `xAI` (alias `Grok`) | Bring-your-own-key vendors over the OpenAI protocol — fixed endpoints, tenant-scoped keys, built-in prices | `Modules.Llm` |
 | `OpenAICompatible` (aliases `Ollama`, `vLLM`, `Local`) | Any `/v1/chat/completions` server via the OpenAI SDK — self-hosted / air-gapped, your own prices | `Modules.Llm` |
