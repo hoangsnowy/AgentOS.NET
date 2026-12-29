@@ -38,34 +38,39 @@ public sealed partial class ProjectOrchestrator
 
     private async Task<IReadOnlyList<AutopilotAction>> DecideAsync(WorkspaceEntity board, AutopilotMode mode, string member, string pat,
         IReadOnlyList<BoardTicket> tickets, IReadOnlyList<PlanTicket> planTickets, IReadOnlyList<PlanTask> planTasks,
-        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, bool canTest, AutopilotLimits limits,
-        IServiceProvider sp, CancellationToken ct)
+        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, bool canTest, bool canStart,
+        Func<RemoteSessionEntity, bool> canCode, AutopilotLimits limits, IServiceProvider sp, CancellationToken ct)
     {
         var tenant = board.TenantId;
         var decidedBy = await sp.GetRequiredService<ISettings>().GetAsync(AutopilotSettings.DecidedByKey, tenant, ct).ConfigureAwait(false);
-        // The agent answers on the member's computer: without one, the rules decide (and nothing gets tested anyway).
-        if (!AutopilotSettings.AgentDecides(decidedBy.Value) || !canTest)
+        // The agent answers on the board member's computer: without it, the rules decide.
+        if (!AutopilotSettings.AgentDecides(decidedBy.Value) || !canTest || !canStart)
         {
-            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits);
+            // A move that ran into the missing computer left the board as it was: the agent is asked again once it is back.
+            if (!canStart) { _lastSignature.TryRemove(board.Id, out _); }
+            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart);
         }
 
-        var candidates = AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits.Uncapped);
+        var candidates = AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits.Uncapped, canStart);
         var running = planTasks.Count(t => t.Status == "Running");
         var testing = planTasks.Count(t => t.OpenChanges.Any(c => c.Testing == ChangeTesting.Testing));
         // Work a plan limit cut short is picked up by rule, first — it isn't a decision, and must not wait on one. So are the
-        // approval policy's moves (E1.5): asking an approver, and starting a task whose plan was approved.
-        var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval).ToList();
+        // approval policy's moves (E1.5): asking an approver, and starting a task whose plan was approved. And a task that is out
+        // of fix rounds while its computer is away: the agent can't retry it, so it goes to a person now.
+        var away = sessions.Where(s => !canCode(s)).Select(s => s.Id).ToHashSet();
+        var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval
+            || (a is AutopilotAction.NeedsPerson n && away.Contains(n.SessionId))).ToList();
         // A task an approval gate stopped (rejected, nobody can approve) or holds at its plan is never retried around it.
         var held = _planHeld.GetValueOrDefault(board.Id) ?? new HashSet<Guid>();
         var gated = candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => n.FromApproval).Select(n => n.SessionId).Concat(held).ToHashSet();
-        var stuck = (await WithAnswersAsync(StuckTasks(tickets, planTickets, sessions, repos, candidates, limits), board, pat, sessions, sp, ct).ConfigureAwait(false))
+        var stuck = (await WithAnswersAsync(StuckTasks(tickets, planTickets, sessions.Where(canCode).ToList(), repos, candidates, limits), board, pat, sessions, sp, ct).ConfigureAwait(false))
             .Where(s => !gated.Contains(s.SessionId)).ToList();
         var moves = candidates.Where(a => a is not AutopilotAction.NeedsPerson and not AutopilotAction.ResumeTask and not AutopilotAction.RequestApproval)
             .Select((a, i) => (Id: "M" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), Action: a)).ToList();
         var epics = await EpicsAsync(board, tenant, pat, tickets, sp, ct).ConfigureAwait(false);
         if (moves.Count == 0 && stuck.Count == 0 && epics.Count == 0) { return AutopilotPlanner.WithinCaps(resumes, running, testing, limits); }
 
-        var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count);
+        var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count(AutopilotPlanner.TakesSlot));
         // Ask only when something changed: the same picture gets the same answer (and costs the member's quota).
         var signature = Signature(moves.Select(m => m.Action.Why), stuck.Select(s => $"{s.IssueNumber}:{s.Situation}:{s.RetriesLeft}:{s.PersonAnswer}")
             .Concat(epics.Select(e => $"epic {e.IssueNumber}"))
@@ -93,7 +98,7 @@ public sealed partial class ProjectOrchestrator
             {
                 log.Add(tenant, board.Id, $"The Orchestrator agent couldn't decide ({decision.Error}) — following the rules until it can.");
             }
-            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits);
+            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart);
         }
         _agentDown.TryRemove(board.Id, out _);
         _lastSignature[board.Id] = signature;
@@ -110,6 +115,12 @@ public sealed partial class ProjectOrchestrator
         {
             if (running >= limits.MaxParallel) { break; }
             var task = stuck.First(s => s.IssueNumber == retry.IssueNumber);
+            // Its computer went away while the agent decided: nothing starts, the person's answer stays unread, and it is asked again.
+            if (!canCode(sessions.First(s => s.Id == task.SessionId)))
+            {
+                _lastSignature.TryRemove(board.Id, out _);
+                continue;
+            }
             // A guided retry is a change request: it counts as one more (persisted) fix round of the task.
             var started = await tasks.StartAsync(tenant, task.SessionId, changeRequest: retry.Guidance, ct: ct).ConfigureAwait(false);
             if (started != TaskStart.Started) { continue; }
@@ -166,7 +177,7 @@ public sealed partial class ProjectOrchestrator
             log.Add(tenant, board.Id, $"Asked you about #{task.IssueNumber}: {question.Question}");
         }
         var handled = retried.Concat(decision.Questions.Select(q => q.IssueNumber)).ToHashSet();
-        picked.AddRange(candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => !handled.Contains(n.IssueNumber)));
+        picked.AddRange(candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => !handled.Contains(n.IssueNumber) && !away.Contains(n.SessionId)));
         return picked;
     }
 
@@ -283,8 +294,9 @@ public sealed partial class ProjectOrchestrator
         }
     }
 
-    // Tasks that stopped: couldn't finish, or blocked for a person — plus those the rules give up on this very pass.
-    // Work a plan limit cut short isn't stuck (it resumes by rule after the reset), so no retry is spent on it.
+    // Tasks that stopped: couldn't finish, or blocked for a person — plus those the rules give up on this very pass. Only the
+    // ones a retry could run now (`sessions` holds no task whose computer is away).
+    // Work a plan limit or a missing computer cut short isn't stuck (it resumes by rule), so no retry is spent on it.
     private List<OrchestratorStuckTask> StuckTasks(IReadOnlyList<BoardTicket> tickets, IReadOnlyList<PlanTicket> planTickets,
         IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IReadOnlyList<AutopilotAction> candidates,
         AutopilotLimits limits)
@@ -294,7 +306,7 @@ public sealed partial class ProjectOrchestrator
         var stuck = new List<OrchestratorStuckTask>();
         foreach (var s in sessions.Where(s => s.Status is "Failed" or "Blocked" && !workflows.IsRunning(s.TenantId, s.Id)
                      && s.IssueNumber.HasValue && openTickets.Contains(s.IssueNumber.GetValueOrDefault())
-                     && !(s.Status == "Failed" && CutShortByPlanLimit(s, repos))))
+                     && !(s.Status == "Failed" && (CutShortByPlanLimit(s, repos) || ResumesWhenConnected(s, repos)))))
         {
             var issue = s.IssueNumber.GetValueOrDefault();
             var why = string.Join(" | ", repos[s.Id].Select(r => r.Error).Prepend(s.Error).Where(e => !string.IsNullOrWhiteSpace(e)).Distinct());
@@ -304,7 +316,7 @@ public sealed partial class ProjectOrchestrator
         }
         foreach (var n in candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => stuck.All(s => s.SessionId != n.SessionId)))
         {
-            var s = sessions.First(x => x.Id == n.SessionId);
+            if (sessions.FirstOrDefault(x => x.Id == n.SessionId) is not { } s) { continue; }
             var findings = string.Join(" | ", repos[s.Id].Select(r => r.Error).Where(e => !string.IsNullOrWhiteSpace(e)).Distinct());
             stuck.Add(new OrchestratorStuckTask(s.Id, n.IssueNumber, titles.GetValueOrDefault(n.IssueNumber, s.Title),
                 $"{n.Reason} {findings}".Trim(), RetriesLeft(s.FixRounds, limits)));

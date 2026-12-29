@@ -49,6 +49,8 @@ public enum TicketStage
     Stopped,
     /// <summary>The member's AI plan hit its limit — handed back; Autopilot picks it up after the reset.</summary>
     PlanLimited,
+    /// <summary>No computer is connected to run the next step — handed back; Autopilot goes on once one is.</summary>
+    ComputerAway,
     /// <summary>A step of a kind added later (the Design gate) passed: on to the next step.</summary>
     Passed,
     /// <summary>The approval policy holds the next step for an approver — handed back; Autopilot goes on once approved.</summary>
@@ -127,6 +129,13 @@ public sealed class TicketFlow(string tenantId, Guid boardId, Guid sessionId, in
         Reason = why;
         return this;
     }
+
+    internal TicketFlow PausedForComputer()
+    {
+        Stage = TicketStage.ComputerAway;
+        Reason = ComputerWait.Sentence;
+        return this;
+    }
 }
 
 /// <summary>A proposed change of the ticket's task, as a step reads it.</summary>
@@ -158,6 +167,9 @@ public interface ITicketSteps
 
     /// <summary>Why no agent should run now — the member's AI plan is at its limit (plain words) — or null.</summary>
     string? PlanLimited(TicketFlow flow) => null;
+
+    /// <summary>True when no computer is connected to run an agent now.</summary>
+    bool ComputerAway(TicketFlow flow) => false;
 
     /// <summary>The approval policy's <paramref name="gate"/> for the task's current change (E1.5): proceed, or — when it was
     /// never asked — ask now and wait. Without a policy wired, nothing is required.</summary>
@@ -242,9 +254,13 @@ public static class TicketWorkflow
             _ => throw new NotSupportedException($"No executor for the {node.Kind} step."),
         };
 
-    // The member's plan is at its limit: stop before an agent runs (and after one ran into it) — a round spent then
-    // would be spent on nothing.
-    private static TicketFlow? PlanPause(ITicketSteps steps, TicketFlow f) => steps.PlanLimited(f) is { } why ? f.PausedForPlan(why) : null;
+    // The member's plan is at its limit, or their computer isn't connected: stop before an agent runs (and after one ran into
+    // it) — a round spent then would be spent on nothing.
+    private static TicketFlow? PlanPause(ITicketSteps steps, TicketFlow f) =>
+        steps.PlanLimited(f) is { } why ? f.PausedForPlan(why)
+        // The ticket's first coding run isn't stopped here: it fails at once as "no computer", which is what resumes it later.
+        : steps.ComputerAway(f) && !(f.Step == TicketStepKind.Code && f.NextChange is null) ? f.PausedForComputer()
+        : null;
 
     // The approval policy holds this step (E1.5): null when it may run; otherwise the flow ends waiting for an approver, or
     // — rejected, nobody can approve — for a person. FAIL CLOSED: anything but Proceed stops the step.

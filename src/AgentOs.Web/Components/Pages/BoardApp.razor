@@ -42,6 +42,7 @@
 @inject AgentOs.Modules.RemoteAgent.IRemoteAgentBroker Broker
 @inject AgentOs.Domain.Sessions.IRunnerDisconnector Disconnector
 @inject AgentOs.Modules.RemoteAgent.IPlanLimits PlanLimits
+@inject AgentOs.Web.Services.Orchestration.ComputerWait ComputerWait
 @inject AgentOs.Domain.Configuration.ISettings SettingsStore
 @inject AgentOs.Web.Services.Preview.PreviewService Previews
 @inject ITicketFiles TicketFiles
@@ -813,6 +814,13 @@ else if (_tab == Tab.Autopilot)
                         <div class="board-failure" data-kind="plan-limit" role="status">
                             <strong><Icon Name="clock" Size="13" /> Waiting for the AI plan</strong>
                             <span>@hold.Sentence</span>
+                        </div>
+                    }
+                    else if (ComputerWait.IsWaiting(b.Id) && mode != AgentOs.Web.Services.Orchestration.AutopilotMode.Off)
+                    {
+                        <div class="board-failure" data-kind="computer-offline" role="status">
+                            <strong><Icon Name="clock" Size="13" /> Waiting for the computer</strong>
+                            <span>@AgentOs.Web.Services.Orchestration.ComputerWait.Sentence</span>
                         </div>
                     }
                     <div class="form-actions">
@@ -2375,9 +2383,20 @@ else if (_tab == Tab.Sessions)
 
     // ── Run session (fire-and-forget AI pipeline) ──────────────────────────────────────────────
 
+    // A request to the AI that has no computer to run on would come back unanswered: said at once, and nothing is started.
+    private bool NoComputerFor(RemoteSessionEntity session)
+    {
+        if (EngineSelection.IsQuality(session.Brain) || Broker.HasRunnerFor(new AgentOs.Modules.RemoteAgent.RunnerTarget(_tenantId, session.MemberUserId))) { return false; }
+        Toasts.Show("Board", session.MemberUserId == _userId
+            ? "Your computer isn't connected. Open the AgentOS.NET helper on it, then send this again."
+            : "The computer this task runs on isn't connected. Its owner has to open the AgentOS.NET helper there first.", ToastKind.Err);
+        return true;
+    }
+
     private async Task RunSession(RemoteSessionEntity session, string? changeRequest = null)
     {
         if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return; }
+        if (changeRequest is not null && NoComputerFor(session)) { return; }
         if (_busyId == session.Id) { return; }
         _busyId = session.Id;
         try
@@ -2560,6 +2579,7 @@ else if (_tab == Tab.Sessions)
         if (!Demand(s.WorkspaceId, Permission.RunAgents, "ask for changes on this task")) { return; }
         var text = _changesText;
         if (string.IsNullOrWhiteSpace(text)) { return; }
+        if (NoComputerFor(s)) { return; }   // the text stays in the box
         _changesFor = null;
         _changesText = "";
         await RunSession(s, text);
@@ -2568,7 +2588,7 @@ else if (_tab == Tab.Sessions)
     // The checks of each open pull request of this task that failed, with the tail of their logs, as the request.
     private async Task FixFailingChecks(RemoteSessionEntity s)
     {
-        if (!Demand(s.WorkspaceId, Permission.RunAgents, "fix this task's checks")) { return; }
+        if (!Demand(s.WorkspaceId, Permission.RunAgents, "fix this task's checks") || NoComputerFor(s)) { return; }
         var board = _boards?.FirstOrDefault(b => b.Id == s.WorkspaceId);
         if (board is null) { return; }
         _loadingChecks = true;
@@ -2814,7 +2834,11 @@ else if (_tab == Tab.Sessions)
         try
         {
             var actions = await Orchestrator.StepAsync(board);
-            if (actions.Count == 0) { OrchestratorLog.Add(_tenantId, board.Id, "Checked: nothing to do right now."); }
+            if (actions.Count == 0)
+            {
+                OrchestratorLog.Add(_tenantId, board.Id, ComputerWait.IsWaiting(board.Id)
+                    ? "Checked: still waiting for the computer." : "Checked: nothing to do right now.");
+            }
             await ReloadAll();
             await LoadAutopilotLogAsync();
         }

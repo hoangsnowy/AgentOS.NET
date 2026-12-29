@@ -46,6 +46,18 @@ public sealed record PlanTask(Guid SessionId, int IssueNumber, string Status, IR
     /// resets, without spending a fix round or a retry.</summary>
     public bool CutShortByPlanLimit { get; init; }
 
+    /// <summary>Its last run failed only because no computer was connected: it resumes once one is, the same way.</summary>
+    public bool CutShortByOfflineComputer { get; init; }
+
+    /// <summary>The computer its agents work on — the one of the member it runs as — is connected. Without it no agent move is
+    /// made for the task and it takes no slot, so the rest of the board goes on.</summary>
+    public bool HasComputer { get; init; } = true;
+
+    /// <summary>Its coding runs on the servers (the Thorough engine), computer or not. Review and testing still need one.</summary>
+    public bool CodesOnServer { get; init; }
+
+    internal bool CanCode => HasComputer || CodesOnServer;
+
     /// <summary>The steps this task runs — its ticket flow (the version it started with) resolved for its ticket's
     /// labels. The rules make no move for a step it passes through (no review when Review is off for it).</summary>
     public TicketFlowPlan Flow { get; init; } = TicketFlowPlan.Default;
@@ -77,7 +89,12 @@ public sealed record PlanTask(Guid SessionId, int IssueNumber, string Status, IR
 public abstract record AutopilotAction(string Why)
 {
     public sealed record StartTicket(int Number, string Why) : AutopilotAction(Why);
-    public sealed record ResumeTask(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why);
+    public sealed record ResumeTask(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why)
+    {
+        /// <summary>It picks up a run that found no computer (counted against a bound, so a connection that keeps failing
+        /// ends with a person, not in a loop).</summary>
+        public bool AfterOfflineComputer { get; init; }
+    }
     public sealed record FixChecks(Guid SessionId, int IssueNumber, string Report, int Round, string Why) : AutopilotAction(Why);
     public sealed record UpdateBranch(Guid SessionId, int IssueNumber, Guid RepoId, int PrNumber, string Why) : AutopilotAction(Why);
     public sealed record RunTests(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why)
@@ -116,14 +133,15 @@ public static class AutopilotPlanner
     /// <param name="mode">Off, Build, or BuildAndMerge.</param>
     /// <param name="tickets">The board's tickets.</param>
     /// <param name="tasks">The board's open tasks and their proposed changes.</param>
-    /// <param name="canTest">A computer of the member is connected, so the Testing agent can run. Without one nothing
-    /// is tested — and nothing untested is merged.</param>
+    /// <param name="canTest">Reviews and tests may run now (they wait while somebody tries the app). Nothing untested is merged.</param>
     /// <param name="limits">The tenant's bounds (Settings › Autopilot; null = the defaults): slots, acceptance runs and
     /// fix rounds. The Orchestrator agent asks with <see cref="AutopilotLimits.Uncapped"/> for every legal move and
     /// <see cref="WithinCaps"/> applies the caps to the moves it picks, in its order. An acceptance run brings the app
     /// up on fixed ports, so two at once on one computer collide (seen on the lab) — hence its own cap.</param>
+    /// <param name="canStart">A computer is connected for new tickets (the board's Autopilot member's); a task has its own
+    /// (<see cref="PlanTask.HasComputer"/>).</param>
     public static IReadOnlyList<AutopilotAction> Decide(AutopilotMode mode, IReadOnlyList<PlanTicket> tickets, IReadOnlyList<PlanTask> tasks,
-        bool canTest = true, AutopilotLimits? limits = null)
+        bool canTest = true, AutopilotLimits? limits = null, bool canStart = true)
     {
         ArgumentNullException.ThrowIfNull(tickets);
         ArgumentNullException.ThrowIfNull(tasks);
@@ -137,12 +155,17 @@ public static class AutopilotPlanner
         var running = tasks.Count(t => t.Status == "Running");
         var testing = tasks.Count(t => t.OpenChanges.Any(c => c.Testing == ChangeTesting.Testing));
 
-        // 0) Work a plan limit cut short resumes first — it was already under way, and spends no fix round or retry.
-        foreach (var task in tasks.Where(t => t.Status == "Failed" && t.CutShortByPlanLimit))
+        // 0) Work a plan limit or a missing computer cut short resumes first — it was already under way, and spends no fix
+        // round or retry.
+        foreach (var task in tasks.Where(t => t.Status == "Failed" && (t.CutShortByPlanLimit || t.CutShortByOfflineComputer)))
         {
             if (running >= maxParallel) { break; }
-            actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber,
-                $"Picked #{task.IssueNumber} up again — your computer's AI plan is open again (no fix round used)."));
+            if (!task.CanCode) { continue; }
+            var back = task.CutShortByPlanLimit ? "your computer's AI plan is open again" : "the computer is connected again";
+            actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber, $"Picked #{task.IssueNumber} up again — {back} (no fix round used).")
+            {
+                AfterOfflineComputer = !task.CutShortByPlanLimit,
+            });
             running++;
         }
 
@@ -150,7 +173,7 @@ public static class AutopilotPlanner
         foreach (var task in tasks.Where(t => t.Status == "Draft"))
         {
             if (!PassesGate(task, task.PlanApproval, ApprovalGate.Plan, actions)) { continue; }
-            if (running >= maxParallel) { continue; }
+            if (!task.CanCode || running >= maxParallel) { continue; }
             actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber,
                 $"Started #{task.IssueNumber} — {Approved(task.PlanApproval, ApprovalGate.Plan)}."));
             running++;
@@ -170,7 +193,7 @@ public static class AutopilotPlanner
                         $"Stopped fixing #{task.IssueNumber}: it still conflicts with {conflicting[0].BaseBranch}. It needs you."));
                     continue;
                 }
-                if (running >= maxParallel) { continue; }
+                if (!task.CanCode || running >= maxParallel) { continue; }
                 var conflictRound = task.FixRounds + 1;
                 actions.Add(new AutopilotAction.FixChecks(task.SessionId, task.IssueNumber,
                     $"Your branch conflicts with {conflicting[0].BaseBranch} (another change was merged first). Merge origin/{conflicting[0].BaseBranch} "
@@ -190,7 +213,7 @@ public static class AutopilotPlanner
                         $"Stopped fixing #{task.IssueNumber}: its checks still fail after {maxFixRounds} tries. It needs you."));
                     continue;
                 }
-                if (running >= maxParallel) { continue; }
+                if (!task.CanCode || running >= maxParallel) { continue; }
                 var round = task.FixRounds + 1;
                 var report = string.Join("\n", failed.Select(c => c.FailedReport).Where(r => !string.IsNullOrWhiteSpace(r)));
                 actions.Add(new AutopilotAction.FixChecks(task.SessionId, task.IssueNumber, report, round,
@@ -217,7 +240,7 @@ public static class AutopilotPlanner
                         $"Stopped fixing #{task.IssueNumber}: code review still asks for changes after {maxFixRounds} tries. It needs you."));
                     continue;
                 }
-                if (running >= maxParallel) { continue; }
+                if (!task.CanCode || running >= maxParallel) { continue; }
                 var round = task.FixRounds + 1;
                 actions.Add(new AutopilotAction.FixChecks(task.SessionId, task.IssueNumber,
                     string.Join('\n', changesRequested.Select(c => c.Findings).Where(r => !string.IsNullOrWhiteSpace(r))), round,
@@ -229,7 +252,7 @@ public static class AutopilotPlanner
             if (task.Flow.Runs(TicketStepKind.Review) && task.OpenChanges.Any(c => c.Review == ChangeReview.NotReviewed))
             {
                 // A review only reads the code: no app, no ports — just a free slot and the member's computer.
-                if (!canTest || running >= maxParallel) { continue; }
+                if (!canTest || !task.HasComputer || running >= maxParallel) { continue; }
                 actions.Add(new AutopilotAction.RunReview(task.SessionId, task.IssueNumber,
                     $"Reviewing #{task.IssueNumber}'s change — its checks passed."));
                 running++;
@@ -245,7 +268,7 @@ public static class AutopilotPlanner
                         $"Stopped fixing #{task.IssueNumber}: it still fails acceptance testing after {maxFixRounds} tries. It needs you."));
                     continue;
                 }
-                if (running >= maxParallel) { continue; }
+                if (!task.CanCode || running >= maxParallel) { continue; }
                 var round = task.FixRounds + 1;
                 actions.Add(new AutopilotAction.FixChecks(task.SessionId, task.IssueNumber,
                     string.Join('\n', rejected.Select(c => c.Findings).Where(r => !string.IsNullOrWhiteSpace(r))), round,
@@ -255,7 +278,7 @@ public static class AutopilotPlanner
             }
             if (task.Flow.Runs(TicketStepKind.Test) && task.OpenChanges.Any(c => c.Testing == ChangeTesting.Untested))
             {
-                if (!canTest || running >= maxParallel || testing >= maxParallelTests) { continue; }
+                if (!canTest || !task.HasComputer || running >= maxParallel || testing >= maxParallelTests) { continue; }
                 actions.Add(new AutopilotAction.RunTests(task.SessionId, task.IssueNumber,
                     $"Testing #{task.IssueNumber} against its acceptance criteria — its checks passed.")
                 {
@@ -274,7 +297,7 @@ public static class AutopilotPlanner
                 {
                     // The Designer couldn't run (computer offline, budget, a timeout) — not a verdict: run it again once a
                     // computer is there, a bounded number of times; after that the owner decides.
-                    if (!canTest || running >= maxParallel) { continue; }
+                    if (!canTest || !task.HasComputer || running >= maxParallel) { continue; }
                     actions.Add(new AutopilotAction.RunDesign(task.SessionId, task.IssueNumber,
                         $"Checking #{task.IssueNumber}'s screens again — the last design check couldn't run.") { Retry = true });
                     running++;
@@ -294,7 +317,7 @@ public static class AutopilotPlanner
                             $"Stopped fixing #{task.IssueNumber}: design review still asks for changes after {maxFixRounds} tries. It needs you."));
                         continue;
                     }
-                    if (running >= maxParallel) { continue; }
+                    if (!task.CanCode || running >= maxParallel) { continue; }
                     var round = task.FixRounds + 1;
                     actions.Add(new AutopilotAction.FixChecks(task.SessionId, task.IssueNumber, task.DesignFindings ?? "Design review asked for changes.", round,
                         $"Design review asked for changes on #{task.IssueNumber} — sent back to the AI (try {round} of {maxFixRounds})."));
@@ -304,7 +327,7 @@ public static class AutopilotPlanner
                 if (gate == AgentOs.Domain.Sessions.DesignGateState.NotChecked)
                 {
                     // The Designer reads screenshots — no app, no ports: a free slot and the member's computer.
-                    if (!canTest || running >= maxParallel) { continue; }
+                    if (!canTest || !task.HasComputer || running >= maxParallel) { continue; }
                     actions.Add(new AutopilotAction.RunDesign(task.SessionId, task.IssueNumber,
                         $"Checking #{task.IssueNumber}'s screens against the project's design — its tests passed."));
                     running++;
@@ -340,7 +363,7 @@ public static class AutopilotPlanner
             .OrderBy(t => t.Priority).ThenBy(t => t.Number);
         foreach (var t in ready)
         {
-            if (running >= maxParallel) { break; }
+            if (!canStart || running >= maxParallel) { break; }
             var after = t.DependsOn.Count == 0 ? "" : $" — {string.Join(", ", t.DependsOn.Select(d => "#" + d))} {(t.DependsOn.Count == 1 ? "is" : "are")} done";
             actions.Add(new AutopilotAction.StartTicket(t.Number, $"Started #{t.Number}{after}."));
             running++;
@@ -393,6 +416,21 @@ public static class AutopilotPlanner
         action is AutopilotAction.StartTicket or AutopilotAction.ResumeTask or AutopilotAction.FixChecks or AutopilotAction.RunReview
             or AutopilotAction.RunTests or AutopilotAction.RunDesign;
 
+    /// <summary>True when an agent would have something to do on the board if its computer were connected — what "waiting for
+    /// the computer" means, however few slots are free.</summary>
+    public static bool WaitsForComputer(AutopilotMode mode, IReadOnlyList<PlanTicket> tickets, IReadOnlyList<PlanTask> tasks, AutopilotLimits limits, bool canStart)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        ArgumentNullException.ThrowIfNull(limits);
+        var byId = tasks.ToDictionary(t => t.SessionId);
+        return Decide(mode, tickets, tasks.Select(t => t with { HasComputer = true }).ToList(), limits: limits.Uncapped)
+            .Any(a => TakesSlot(a) && !(SessionOf(a) is { } id ? HasWhatItNeeds(a, byId[id]) : canStart));
+    }
+
+    /// <summary>True when the computer <paramref name="action"/> needs is there: coding may run on the servers, the rest never does.</summary>
+    internal static bool HasWhatItNeeds(AutopilotAction action, PlanTask task) =>
+        action is AutopilotAction.ResumeTask or AutopilotAction.FixChecks ? task.CanCode : task.HasComputer;
+
     /// <summary>
     /// The guardrail under the Orchestrator agent: the moves it picked, in its order, kept only while they fit — slots
     /// (<see cref="AutopilotLimits.MaxParallel"/>, counting <paramref name="running"/> tasks), the acceptance-run cap,
@@ -423,7 +461,8 @@ public static class AutopilotPlanner
         return kept;
     }
 
-    private static Guid? SessionOf(AutopilotAction action) => action switch
+    /// <summary>The task a move is about; null for a new ticket.</summary>
+    internal static Guid? SessionOf(AutopilotAction action) => action switch
     {
         AutopilotAction.FixChecks a => a.SessionId,
         AutopilotAction.ResumeTask a => a.SessionId,
