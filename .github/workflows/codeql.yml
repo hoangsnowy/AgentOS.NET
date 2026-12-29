@@ -48,3 +48,15 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:csharp"
+
+      # GitHub's own "CodeQL" check passes a pull request that adds notes and warnings, so they turned up on main after the
+      # merge. Here an alert of any severity that isn't on the base branch fails the pull request. (A fork's results are
+      # uploaded another way; its alerts are looked at by hand.)
+      - name: No new alerts in a pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REF: ${{ github.ref }}
+          BASE_REF: refs/heads/${{ github.base_ref }}
+        run: bash .github/scripts/new-code-scanning-alerts.sh "$PR_REF" "$BASE_REF"
