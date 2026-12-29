@@ -57,9 +57,12 @@ When reporting, include: affected component, reproduction steps, and impact.
   invitations and sign-in land in an append-only audit log, viewable in **Settings → Audit log** and
   exportable as formula-safe CSV. Platform-scope changes are visible to platform admins only. The application's
   database role may only add and read audit rows (no update / delete), and each tenant's events form a SHA-256
-  hash chain that **Verify chain** checks — it names the first event that was changed or removed.
+  hash chain that **Verify chain** checks — it names the first event that was changed or removed. Whoever holds the
+  database login itself is the owner of the tables and not bound by that role
+  ([threat model](docs/security/threat-model.md), MT-3).
 - **Invitations** — single-use, accepted only for the address they were sent to, revocable by a tenant admin until
-  used, and expiring after 1–168 hours (default 24); refused attempts are audited.
+  used, and expiring after 1–168 hours (default 24); refused attempts are audited. The link does not tell which
+  address it was sent to, and ten wrong ones close it for an hour.
 - **Tenant isolation** — row-level EF query filters **and Postgres row-level security** on the tenant tables
   ([ADR-0012](docs/adr/0012-postgres-row-level-security.md)): every connection runs as a restricted role bound to
   the caller's tenant, so a forgotten filter returns only the caller's rows, a write for another tenant is

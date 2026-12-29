@@ -116,7 +116,7 @@ azd up            # provision + deploy (safe to re-run; Postgres and ACA env are
 ```
 
 **Upgrading to row-level security stage 2** (the release that brings [ADR-0012](adr/0012-postgres-row-level-security.md)
-stage 2 + the audit hash chain) is the one deploy that must not overlap: the new revision rewrites the database
+stage 2 + the audit hash chain) is the deploy that must not overlap: the new revision rewrites the database
 policies when it boots, and a revision of the previous version still serving traffic then reads platform settings,
 model keys and scheduled work as *nothing* and writes audit rows the chain verifier reports as a break. Container Apps
 keeps the old revision live until the new one is healthy, so deactivate the running revisions first, then deploy:
@@ -130,7 +130,9 @@ done
 azd deploy        # the new revisions start against the stage-2 policies; nothing old is left to read through them
 ```
 
-Expect a few minutes of downtime. Later deploys roll as usual. (On-prem compose / Helm: [ONPREM.md §4](ONPREM.md#4-upgrade).)
+Expect a few minutes of downtime. Later deploys roll as usual, but with the release that puts `tenants.api_tokens` under
+row-level security (#337) a revision of an earlier version answers every API token with 401 from the moment the new one
+boots, also after a **roll back**: [ONPREM.md §4](ONPREM.md#4-upgrade) has the two SQL lines that take the policy off. (On-prem compose / Helm: [ONPREM.md §4](ONPREM.md#4-upgrade).)
 
 Tear down when done:
 
@@ -315,6 +317,7 @@ az containerapp logs show -n web -g <rg> --tail 100
 # Roll back (Container Apps keeps every revision)
 az containerapp revision list     -n api -g <rg> -o table
 az containerapp revision activate -n api -g <rg> --revision <name>
+# to a version from before #337 (api_tokens under row-level security): see "Going back" in ONPREM.md §4
 ```
 
 **Monitoring**: `azd env set AGENTOS_ENABLE_OBSERVABILITY true` (+ `AGENTOS_ALERT_EMAIL`, optional

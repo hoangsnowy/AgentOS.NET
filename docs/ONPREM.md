@@ -312,7 +312,19 @@ upgrade as a stop-then-start cut-over, never side by side:
   helm upgrade agentos <chart> -n agentos -f my-values.yaml --wait --timeout 15m
   ```
 
-Expect a few minutes without the desktop and the Api. Later upgrades on stage 2 roll as usual.
+Expect a few minutes without the desktop and the Api. Later upgrades on stage 2 roll as usual, with one exception:
+
+**The release that puts `tenants.api_tokens` under row-level security (#337).** From its first boot on, a replica of an
+earlier version no longer finds any API token and answers scripts, CI and the VS Code extension with 401; the desktop
+is not affected. While replicas roll this lasts until the last old one is gone; the cut-over above avoids it. **Going
+back** to an earlier version leaves the policy in place, so take it off by hand:
+
+```sql
+ALTER TABLE tenants.api_tokens NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE tenants.api_tokens DISABLE ROW LEVEL SECURITY;
+```
+
+The next start of the newer version puts it back.
 
 Notes:
 
