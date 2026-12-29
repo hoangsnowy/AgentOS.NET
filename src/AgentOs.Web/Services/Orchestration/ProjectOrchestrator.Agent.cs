@@ -284,7 +284,7 @@ public sealed partial class ProjectOrchestrator
     }
 
     // Tasks that stopped: couldn't finish, or blocked for a person — plus those the rules give up on this very pass.
-    // Work a plan limit cut short isn't stuck (it resumes by rule after the reset), so no retry is spent on it.
+    // Work a plan limit or a missing computer cut short isn't stuck (it resumes by rule), so no retry is spent on it.
     private List<OrchestratorStuckTask> StuckTasks(IReadOnlyList<BoardTicket> tickets, IReadOnlyList<PlanTicket> planTickets,
         IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IReadOnlyList<AutopilotAction> candidates,
         AutopilotLimits limits)
@@ -294,7 +294,7 @@ public sealed partial class ProjectOrchestrator
         var stuck = new List<OrchestratorStuckTask>();
         foreach (var s in sessions.Where(s => s.Status is "Failed" or "Blocked" && !workflows.IsRunning(s.TenantId, s.Id)
                      && s.IssueNumber.HasValue && openTickets.Contains(s.IssueNumber.GetValueOrDefault())
-                     && !(s.Status == "Failed" && CutShortByPlanLimit(s, repos))))
+                     && !(s.Status == "Failed" && (CutShortByPlanLimit(s, repos) || ResumesWhenConnected(s, repos)))))
         {
             var issue = s.IssueNumber.GetValueOrDefault();
             var why = string.Join(" | ", repos[s.Id].Select(r => r.Error).Prepend(s.Error).Where(e => !string.IsNullOrWhiteSpace(e)).Distinct());

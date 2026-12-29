@@ -42,6 +42,7 @@
 @inject AgentOs.Modules.RemoteAgent.IRemoteAgentBroker Broker
 @inject AgentOs.Domain.Sessions.IRunnerDisconnector Disconnector
 @inject AgentOs.Modules.RemoteAgent.IPlanLimits PlanLimits
+@inject AgentOs.Web.Services.Orchestration.ComputerWait ComputerWait
 @inject AgentOs.Domain.Configuration.ISettings SettingsStore
 @inject AgentOs.Web.Services.Preview.PreviewService Previews
 @inject ITicketFiles TicketFiles
@@ -813,6 +814,13 @@ else if (_tab == Tab.Autopilot)
                         <div class="board-failure" data-kind="plan-limit" role="status">
                             <strong><Icon Name="clock" Size="13" /> Waiting for the AI plan</strong>
                             <span>@hold.Sentence</span>
+                        </div>
+                    }
+                    else if (ComputerWait.IsWaiting(b.Id) && mode != AgentOs.Web.Services.Orchestration.AutopilotMode.Off)
+                    {
+                        <div class="board-failure" data-kind="computer-offline" role="status">
+                            <strong><Icon Name="clock" Size="13" /> Waiting for your computer</strong>
+                            <span>@AgentOs.Web.Services.Orchestration.ComputerWait.Sentence</span>
                         </div>
                     }
                     <div class="form-actions">

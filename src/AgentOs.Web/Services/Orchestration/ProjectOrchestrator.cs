@@ -126,6 +126,7 @@ public sealed partial class ProjectOrchestrator(
     RetrospectiveService retrospectives,
     IPlanLimits planLimits,
     TicketFlowService flows,
+    ComputerWait computers,
     AgentOs.Web.Services.Approvals.ApprovalGateService approvals) : IDisposable
 {
     /// <inheritdoc />
@@ -137,6 +138,9 @@ public sealed partial class ProjectOrchestrator(
     private readonly ConcurrentDictionary<Guid, bool> _heldForPreview = new();
     // Boards waiting out their member's plan limit (logged once when the wait starts, once when it ends).
     private readonly PlanLimitPause _planPause = new();
+    // Runs in a row that found no computer, by task: after a few, a person is asked instead of trying on.
+    private readonly ConcurrentDictionary<Guid, int> _offlineResumes = new();
+    private const int MaxOfflineResumes = 3;
     // Ticket bodies (for dependencies) change rarely; read each at most every 10 minutes.
     private readonly ConcurrentDictionary<(Guid, int), (DateTimeOffset At, IReadOnlyList<int> Deps)> _deps = new();
     // Dependencies that aren't on the board (a pull request, an issue outside the project): asked at their source.
@@ -180,14 +184,26 @@ public sealed partial class ProjectOrchestrator(
                 .ToList();
             var sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
             var repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
-            if (await RecoverOrphansAsync(board, sessions, repos, sessionsRepo, ct).ConfigureAwait(false))
+            // The agents run on the member's computer and none is connected: what needs it waits, the rest goes on.
+            var runners = await sp.GetRequiredService<IRunnerRepository>().ListForTenantAsync(tenant, ct).ConfigureAwait(false);
+            var connected = runners.Any(r => r.OwnerUserId == member && broker.IsConnected(r.Id));
+            var codingWaits = !connected && await ComputerWait.CodingNeedsComputerAsync(sp.GetRequiredService<ISettings>(),
+                sp.GetRequiredService<IAgentProfiles>(), tenant, ct).ConfigureAwait(false);
+            bool Waits(RemoteSessionEntity s) => codingWaits || (!connected && s.RunOnMachine);
+            if (await RecoverOrphansAsync(board, sessions.Where(s => !Waits(s)).ToList(), repos, sessionsRepo, ct).ConfigureAwait(false))
             {
                 sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
                 repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
             }
             await CloseSupersededAsync(board, pat, sessions, repos, sp, ct).ConfigureAwait(false);
+            // A person merged a stopped task's change, or closed its ticket: the task is over (not stuck).
+            if (await SettleClosedTicketsAsync(board, pat, tickets, sessions, repos, prs, sessionsRepo, ct).ConfigureAwait(false))
+            {
+                sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
+                repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
+            }
             // A maintainer answered a blocked task on its ticket: it runs again (and is no longer stuck for this pass).
-            if (await ResumeAnsweredAsync(board, mode, pat, tickets, sessions, repos, limits, sp, ct).ConfigureAwait(false))
+            if (await ResumeAnsweredAsync(board, mode, pat, tickets, sessions.Where(s => !Waits(s)).ToList(), repos, limits, sp, ct).ConfigureAwait(false))
             {
                 sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
                 repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
@@ -218,6 +234,11 @@ public sealed partial class ProjectOrchestrator(
             {
                 planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Failed", [], s.FixRounds) { CutShortByPlanLimit = true });
             }
+            foreach (var s in sessions.Where(s => s.Status is "Failed" && !workflows.IsRunning(tenant, s.Id) && ResumesWhenConnected(s, repos)))
+            {
+                planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Failed", [], s.FixRounds) { CutShortByOfflineComputer = true });
+            }
+            foreach (var s in sessions.Where(s => s.Status is "Done" or "Merged" or "Closed")) { _offlineResumes.TryRemove(s.Id, out _); }
             foreach (var s in sessions.Where(s => s.Status is "Running" or "Done"))
             {
                 // Its MAF workflow drives it: a running slot, and no step-by-step moves on it.
@@ -310,8 +331,7 @@ public sealed partial class ProjectOrchestrator(
             }
 
             // The Testing agent needs the member's computer (a browser, containers, the repo's toolchain).
-            var runners = await sp.GetRequiredService<IRunnerRepository>().ListForTenantAsync(tenant, ct).ConfigureAwait(false);
-            var canTest = runners.Any(r => r.OwnerUserId == member && broker.IsConnected(r.Id));
+            var canTest = connected;
             // Someone is trying the app on a computer: its ports are taken, and a test run would start a second copy of
             // the same app on them (and, unless the app keeps its data per checkout, on the same data). Testing waits;
             // coding and merging go on — unless the project is listed under Settings › Autopilot › Test while trying.
@@ -330,6 +350,10 @@ public sealed partial class ProjectOrchestrator(
             var actions = await DecideAsync(board, mode, member, pat, tickets, planTickets, planTasks, sessions, repos, canTest, limits, sp, ct).ConfigureAwait(false);
             // Deciding may itself have hit the limit (the Orchestrator agent answers on the member's computer).
             if (WaitsForPlan(board, member)) { return []; }
+            var held = connected ? actions
+                : AutopilotPlanner.WithoutComputer(actions, codingWaits, sessions.Where(s => s.RunOnMachine).Select(s => s.Id).ToHashSet());
+            if (computers.Observe(board.Id, held.Count < actions.Count, connected) is { } line) { log.Add(tenant, board.Id, line); }
+            actions = held;
             foreach (var action in actions)
             {
                 await ExecuteAsync(action, board, member, pat, tickets, sp, ct).ConfigureAwait(false);
@@ -399,6 +423,7 @@ public sealed partial class ProjectOrchestrator(
             case AutopilotAction.ResumeTask resume:
             {
                 // A plain restart: no change request, so no fix round is counted.
+                if (resume.AfterOfflineComputer) { _offlineResumes.AddOrUpdate(resume.SessionId, 1, (_, n) => n + 1); }
                 var resumed = await tasks.StartAsync(tenant, resume.SessionId, ct: ct).ConfigureAwait(false);
                 log.Add(tenant, board.Id, resumed == TaskStart.Started ? resume.Why : $"Couldn't pick #{resume.IssueNumber} up again: {resumed}.");
                 break;
@@ -545,6 +570,36 @@ public sealed partial class ProjectOrchestrator(
     // A failed task whose run the member's plan limit cut short (its error is the CLI's limit notice) — nothing failed.
     internal static bool CutShortByPlanLimit(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
         PlanLimitDetector.IsPlanLimit(session.Error) || repos[session.Id].Any(r => r.Status == "Failed" && PlanLimitDetector.IsPlanLimit(r.Error));
+
+    // A failed task whose run found no computer to run on — nothing failed either. A connection that keeps breaking is a
+    // person's to look at: after a few runs in a row it counts as stuck like any other failure.
+    private bool ResumesWhenConnected(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
+        !CutShortByPlanLimit(session, repos) && CutShortByOfflineComputer(session, repos)
+        && _offlineResumes.GetValueOrDefault(session.Id) < MaxOfflineResumes;
+
+    internal static bool CutShortByOfflineComputer(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
+        TaskFailure.IsOfflineComputer(session.Error) || repos[session.Id].Any(r => r.Status == "Failed" && TaskFailure.IsOfflineComputer(r.Error));
+
+    // Stopped tasks (Blocked or Failed) whose ticket is closed on the board; true when any was settled.
+    private async Task<bool> SettleClosedTicketsAsync(WorkspaceEntity board, string pat, IReadOnlyList<BoardTicket> tickets,
+        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IPrCreationService prs, ISessionRepository sessionsRepo,
+        CancellationToken ct)
+    {
+        var closed = tickets.Where(t => string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase))
+            .Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
+        var over = sessions.Where(s => s.Status is "Blocked" or "Failed" && closed.Contains((s.RepoOwner, s.RepoName, s.IssueNumber))
+            && !stops.IsRunning(board.TenantId, s.Id) && !workflows.IsRunning(board.TenantId, s.Id)).ToList();
+        var settled = false;
+        foreach (var s in over)
+        {
+            var line = await ClosedTickets.SettleAsync(prs, sessionsRepo, s, repos[s.Id].ToList(),
+                r => BoardTaskService.RepoDescriptor(board, board.TenantId, r.Owner, r.Repo, r.DefaultBranch, pat), ct).ConfigureAwait(false);
+            if (line is null) { continue; }
+            log.Add(board.TenantId, board.Id, line);
+            settled = true;
+        }
+        return settled;
+    }
 
     // What the ticket still waits for: the numbers its description names, without the ones done off the board.
     private async Task<IReadOnlyList<int>> DependenciesAsync(ISourceProvider? provider, WorkspaceEntity board, string tenant, string pat, BoardTicket t,

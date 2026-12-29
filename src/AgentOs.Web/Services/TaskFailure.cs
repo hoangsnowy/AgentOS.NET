@@ -96,6 +96,9 @@ public static class TaskFailure
     private static readonly TaskFailureInfo Unknown = new("unknown", "The AI couldn't finish this task",
         "See the details below. Trying again often works.", TaskFailureAction.TryAgain, "Try again");
 
+    /// <summary>The run failed only because no computer was connected to run it.</summary>
+    public static bool IsOfflineComputer(string? error) => Explain(error) is { Kind: "computer-offline" };
+
     /// <summary>Explain <paramref name="error"/>; null/blank → null (nothing failed).</summary>
     public static TaskFailureInfo? Explain(string? error)
     {

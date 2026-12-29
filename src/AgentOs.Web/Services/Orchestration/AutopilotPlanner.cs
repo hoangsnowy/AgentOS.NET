@@ -46,6 +46,9 @@ public sealed record PlanTask(Guid SessionId, int IssueNumber, string Status, IR
     /// resets, without spending a fix round or a retry.</summary>
     public bool CutShortByPlanLimit { get; init; }
 
+    /// <summary>Its last run failed only because no computer was connected: it resumes once one is, the same way.</summary>
+    public bool CutShortByOfflineComputer { get; init; }
+
     /// <summary>The steps this task runs — its ticket flow (the version it started with) resolved for its ticket's
     /// labels. The rules make no move for a step it passes through (no review when Review is off for it).</summary>
     public TicketFlowPlan Flow { get; init; } = TicketFlowPlan.Default;
@@ -77,7 +80,12 @@ public sealed record PlanTask(Guid SessionId, int IssueNumber, string Status, IR
 public abstract record AutopilotAction(string Why)
 {
     public sealed record StartTicket(int Number, string Why) : AutopilotAction(Why);
-    public sealed record ResumeTask(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why);
+    public sealed record ResumeTask(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why)
+    {
+        /// <summary>It picks up a run that found no computer (counted against a bound, so a connection that keeps failing
+        /// ends with a person, not in a loop).</summary>
+        public bool AfterOfflineComputer { get; init; }
+    }
     public sealed record FixChecks(Guid SessionId, int IssueNumber, string Report, int Round, string Why) : AutopilotAction(Why);
     public sealed record UpdateBranch(Guid SessionId, int IssueNumber, Guid RepoId, int PrNumber, string Why) : AutopilotAction(Why);
     public sealed record RunTests(Guid SessionId, int IssueNumber, string Why) : AutopilotAction(Why)
@@ -137,12 +145,16 @@ public static class AutopilotPlanner
         var running = tasks.Count(t => t.Status == "Running");
         var testing = tasks.Count(t => t.OpenChanges.Any(c => c.Testing == ChangeTesting.Testing));
 
-        // 0) Work a plan limit cut short resumes first — it was already under way, and spends no fix round or retry.
-        foreach (var task in tasks.Where(t => t.Status == "Failed" && t.CutShortByPlanLimit))
+        // 0) Work a plan limit or a missing computer cut short resumes first — it was already under way, and spends no fix
+        // round or retry.
+        foreach (var task in tasks.Where(t => t.Status == "Failed" && (t.CutShortByPlanLimit || t.CutShortByOfflineComputer)))
         {
             if (running >= maxParallel) { break; }
-            actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber,
-                $"Picked #{task.IssueNumber} up again — your computer's AI plan is open again (no fix round used)."));
+            var back = task.CutShortByPlanLimit ? "your computer's AI plan is open again" : "your computer is connected again";
+            actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber, $"Picked #{task.IssueNumber} up again — {back} (no fix round used).")
+            {
+                AfterOfflineComputer = !task.CutShortByPlanLimit,
+            });
             running++;
         }
 
@@ -392,6 +404,20 @@ public static class AutopilotPlanner
     public static bool TakesSlot(AutopilotAction action) =>
         action is AutopilotAction.StartTicket or AutopilotAction.ResumeTask or AutopilotAction.FixChecks or AutopilotAction.RunReview
             or AutopilotAction.RunTests or AutopilotAction.RunDesign;
+
+    /// <summary>
+    /// The moves that can be made while no computer of the member is connected: the ones that run no agent (merge, update a
+    /// branch, ask a person), and the agent runs that go to the servers. The rest waits — it would fail within seconds.
+    /// </summary>
+    /// <param name="actions">The moves picked.</param>
+    /// <param name="codingNeedsComputer">The tenant's agents run on a computer.</param>
+    /// <param name="onComputer">Tasks that were started to run on the member's computer, whatever the tenant's agents use.</param>
+    public static IReadOnlyList<AutopilotAction> WithoutComputer(IReadOnlyList<AutopilotAction> actions, bool codingNeedsComputer, IReadOnlySet<Guid> onComputer)
+    {
+        ArgumentNullException.ThrowIfNull(actions);
+        ArgumentNullException.ThrowIfNull(onComputer);
+        return [.. actions.Where(a => !TakesSlot(a) || !(codingNeedsComputer || (SessionOf(a) is { } id && onComputer.Contains(id))))];
+    }
 
     /// <summary>
     /// The guardrail under the Orchestrator agent: the moves it picked, in its order, kept only while they fit — slots
