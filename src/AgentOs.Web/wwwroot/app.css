@@ -663,8 +663,9 @@ select {
 
 .start-menu-backdrop {
     position: fixed; inset: 0; z-index: 990;
-    /* GNOME Activities overview scrim — uniform dark over the blurred wallpaper (hides window ghosts). */
-    background: rgba(8,12,20,.55);
+    /* GNOME Activities overview scrim — uniform dark over the blurred wallpaper (hides window ghosts). Dark enough for
+       small white text over a light window or wallpaper. */
+    background: rgba(8,12,20,.68);
     backdrop-filter: blur(32px) saturate(120%);
     -webkit-backdrop-filter: blur(28px) saturate(115%);
     animation: login-fade var(--duration-base) var(--ease-standard);
@@ -995,7 +996,7 @@ select {
 .term-status { margin-left: auto; font-family: var(--mono); font-size: var(--fs-xs); color: rgba(255,255,255,.5); text-transform: uppercase; letter-spacing: .06em; }
 .term-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; }
 .term-line { display: flex; gap: 10px; white-space: pre-wrap; word-break: break-word; }
-.term-line.muted { color: rgba(255,255,255,.45); }
+.term-line.muted { color: rgba(255,255,255,.6); }
 .term-n { color: rgba(255,255,255,.28); flex: none; }
 .term-t { color: rgba(255,255,255,.4); flex: none; }
 .term-k { flex: none; min-width: 72px; color: rgba(255,255,255,.55); }
@@ -1417,13 +1418,15 @@ select {
 .ko-overview .ko-search-input {
     background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.18); color: #fff;
 }
-.ko-overview .ko-search-input::placeholder { color: rgba(255,255,255,.6); }
+.ko-overview .ko-search-input::placeholder { color: rgba(255,255,255,.72); }
+.ko-overview .ko-search-clear { color: rgba(255,255,255,.8); }
+.ko-overview .ko-search-clear:hover { background: rgba(255,255,255,.12); color: #fff; }
 
 .ko-overview .ko-body {
     width: min(1120px, 92vw); max-height: none; flex: 1; padding: 6px 10px 120px;
 }
-.ko-overview .ko-section { color: rgba(255,255,255,.72); }
-.ko-overview .ko-section-count { color: rgba(255,255,255,.55); }
+.ko-overview .ko-section { color: rgba(255,255,255,.88); }
+.ko-overview .ko-section-count { color: rgba(255,255,255,.88); }
 
 /* Window exposé — thumbnails of open windows */
 .ko-expose {
@@ -1449,7 +1452,7 @@ select {
 .ko-overview .ko-row { color: #fff; }
 .ko-overview .ko-row:hover { background: rgba(255,255,255,.10); }
 .ko-overview .ko-row-title { color: #fff; }
-.ko-overview .ko-row-cap { color: rgba(255,255,255,.62); }
+.ko-overview .ko-row-cap { color: rgba(255,255,255,.82); }
 .ko-overview .ko-row-ic { background: rgba(255,255,255,.10); color: rgba(255,255,255,.85); }
 .ko-overview .ko-empty { color: rgba(255,255,255,.7); }
 
@@ -1458,8 +1461,8 @@ select {
 .ko-overview .ko-user { color: #fff; }
 .ko-overview .ko-user:hover { background: rgba(255,255,255,.10); }
 .ko-overview .ko-user-name { color: #fff; }
-.ko-overview .ko-user-sub { color: rgba(255,255,255,.62); }
-.ko-overview .ko-row-cat { color: rgba(255,255,255,.55); background: rgba(255,255,255,.10); }
+.ko-overview .ko-user-sub { color: rgba(255,255,255,.82); }
+.ko-overview .ko-row-cat { color: rgba(255,255,255,.88); background: rgba(255,255,255,.10); }
 .ko-overview .ko-fbtn { color: rgba(255,255,255,.8); }
 .ko-overview .ko-fbtn:hover { background: rgba(255,255,255,.12); color: #fff; }
 
@@ -2566,7 +2569,7 @@ button.syn-live-tag { font: inherit; font-size: 11.5px; cursor: pointer; }
 button.syn-live-tag:hover { filter: brightness(.96); }
 button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .syn-live-tag.offline {
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    background: color-mix(in srgb, var(--warn) 6%, var(--bg-2));
     border-color: color-mix(in srgb, var(--warn) 40%, transparent);
     color: var(--warn-text); gap: 4px;
 }
