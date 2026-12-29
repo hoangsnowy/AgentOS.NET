@@ -127,7 +127,7 @@ public sealed class GraphExecutorBudgetMeteringTests
             new LlmResponse("half", 1_000, 4_000, 1.10m, TimeSpan.FromSeconds(9), "claude-opus-5-6", "Claude") { Stop = LlmStop.OutputLimit }, 4_000));
         var llms = Substitute.For<ILlmClientFactory>();
         llms.Create(Arg.Any<string>()).Returns(llm);
-        var graph = new PlanGraph("g", "one", [new PlanNode("ask", "LLM", null, "ask", 0, true), new PlanNode("end", "End", null, "end", 0, false)],
+        var graph = new PlanGraph("g", "one", [new PlanNode("ask", "Llm", null, "ask", 0, true), new PlanNode("end", "End", null, "end", 0, false)],
             [new PlanEdge("e1", "ask", "end", "")]);
 
         var run = await BuildExecutor(guard, repo, llms: llms).RunAsync(graph, "story", nMax: 1, RunTenant, null, _ => Task.CompletedTask);

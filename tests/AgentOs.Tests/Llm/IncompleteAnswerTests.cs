@@ -1,6 +1,8 @@
 // An answer that breaks off, or a refusal, must never reach an agent as if it were a result. Until 2026-12-30 the gateway did not
 // look at why a model stopped: half a JSON went on, and the person read "response is not parseable JSON" instead of "raise the
-// limit". The Claude cases run through the real Anthropic.SDK, against the HTTP answer the API gives.
+// limit". The Claude cases run through Anthropic's real SDK, against the HTTP answer the API gives. That also
+// guards the provider itself: for weeks every call with a Claude key failed (MissingMethodException), because an older SDK no longer
+// matched the Microsoft.Extensions.AI we ship, and no test ever sent one.
 
 using System;
 using System.Collections.Generic;
@@ -11,7 +13,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain.Llm;
 using AgentOs.Modules.Llm;
-using Anthropic.SDK;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -118,7 +119,7 @@ public sealed class IncompleteAnswerTests
         => new("Claude", (_, _) => chat, _ => ValueTask.FromResult<IReadOnlyList<string>>(keys.Length == 0 ? ["k"] : keys), new ApiKeyRouter(TimeProvider.System),
             SdkChatClients.IsRateLimited, _ => null, NullLogger.Instance, TimeSpan.FromMilliseconds(1), classifyError: SdkChatClients.Classify);
 
-    private static IChatClient Claude(HttpClient http) => new AnthropicClient(new APIAuthentication("sk-test"), http).Messages;
+    private static IChatClient Claude(HttpClient http) => SdkChatClients.CreateClaude("sk-test", http);
 
     private static IChatClient Chat(ChatFinishReason finish, int reasoning = 0)
     {

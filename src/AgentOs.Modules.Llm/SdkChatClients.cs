@@ -1,5 +1,5 @@
 // Factories that produce a Microsoft.Extensions.AI IChatClient from the official SDK clients —
-// Azure OpenAI via Azure.AI.OpenAI, Claude via Anthropic.SDK — plus a cross-SDK rate-limit predicate.
+// Azure OpenAI via Azure.AI.OpenAI, Claude via Anthropic — plus a cross-SDK rate-limit predicate.
 // Consumed by PooledChatLlmClient (one IChatClient per API key).
 
 using System;
@@ -7,7 +7,8 @@ using System.ClientModel;
 using System.Net;
 using System.Net.Http;
 using AgentOs.SharedKernel.Telemetry;
-using Anthropic.SDK;
+using Anthropic;
+using Anthropic.Exceptions;
 using Azure.AI.OpenAI;
 using Microsoft.Extensions.AI;
 
@@ -15,13 +16,17 @@ namespace AgentOs.Modules.Llm;
 
 internal static class SdkChatClients
 {
-    /// <summary>Claude via Anthropic.SDK — its Messages endpoint implements <see cref="IChatClient"/>.
-    /// Wrapped so the owning <see cref="AnthropicClient"/> is disposed with the chat client (the pool
-    /// owns the result for the process lifetime and disposes it on shutdown).</summary>
-    public static IChatClient CreateClaude(string apiKey)
+    /// <summary>Claude via Anthropic's own SDK and its <see cref="IChatClient"/> adapter. The SDK's retries are off: the pool
+    /// goes to the next key at once instead of waiting on this one. Wrapped so the owning <see cref="AnthropicClient"/> is
+    /// disposed with the chat client (the pool owns the result for the process lifetime and disposes it on shutdown).</summary>
+    /// <param name="apiKey">The key. Set explicitly, so the SDK looks for no other credential on the machine.</param>
+    /// <param name="http">The transport; null = the SDK's own.</param>
+    public static IChatClient CreateClaude(string apiKey, HttpClient? http = null)
     {
-        var client = new AnthropicClient(new APIAuthentication(apiKey));
-        return new OwningChatClient(client.Messages, client);
+        var client = http is null
+            ? new AnthropicClient { ApiKey = apiKey, MaxRetries = 0 }
+            : new AnthropicClient { ApiKey = apiKey, MaxRetries = 0, HttpClient = http };
+        return new OwningChatClient(client.AsIChatClient(), client);
     }
 
     /// <summary>Azure OpenAI via the official SDK, surfaced as <see cref="IChatClient"/>.</summary>
@@ -49,7 +54,7 @@ internal static class SdkChatClients
     public const string OpenAiCompatibleNoKey = "(no key)";
 
     /// <summary>True when an exception represents an HTTP 429 / rate-limit / overloaded across the
-    /// Azure (ClientResultException) and Anthropic (HttpRequestException) SDK shapes.</summary>
+    /// Azure (ClientResultException) and Anthropic (AnthropicApiException) SDK shapes.</summary>
     public static bool IsRateLimited(Exception? ex) => IsRateLimitShaped(ex);
 
     /// <summary>The <c>error.type</c> metric value for an SDK failure: <see cref="LlmTelemetry.ErrorTypes.RateLimited"/> for a
@@ -70,7 +75,7 @@ internal static class SdkChatClients
     /// (401/403 — a different key may be valid) warrant a key retry; <see cref="LlmErrorKind.BadRequest"/>
     /// (a malformed request — retrying the same payload just fails again) and
     /// <see cref="LlmErrorKind.Other"/> are non-retryable. Inspects the whole inner-exception chain because
-    /// each SDK wraps the HTTP failure differently (ClientResultException / HttpRequestException / message).</summary>
+    /// each SDK wraps the HTTP failure differently (ClientResultException / AnthropicApiException / HttpRequestException / message).</summary>
     public static LlmErrorKind Classify(Exception? ex)
     {
         for (var e = ex; e is not null; e = e.InnerException)
@@ -80,6 +85,12 @@ internal static class SdkChatClients
                 case ClientResultException cre:
                     if (FromStatus(cre.Status) is { } k1) { return k1; }
                     break;
+                case AnthropicApiException api:
+                    if (FromStatus((int)api.StatusCode) is { } k3) { return k3; }
+                    break;
+                // No answer at all: the connection could not be made, or broke.
+                case AnthropicIOException:
+                    return LlmErrorKind.Transient;
                 case HttpRequestException hre when hre.StatusCode is { } sc:
                     if (FromStatus((int)sc) is { } k2) { return k2; }
                     break;
@@ -142,6 +153,7 @@ internal static class SdkChatClients
         for (var e = ex; e is not null; e = e.InnerException)
         {
             if (e is ClientResultException { Status: 429 }
+                or AnthropicApiException { StatusCode: HttpStatusCode.TooManyRequests }
                 or HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
             {
                 return true;

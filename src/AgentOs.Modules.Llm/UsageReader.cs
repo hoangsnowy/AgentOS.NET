@@ -4,7 +4,7 @@
 // Providers report usage differently; everything is normalised to the Microsoft.Extensions.AI convention
 // (cache reads/writes ⊂ InputTokenCount, reasoning ⊂ OutputTokenCount):
 //   • MEAI UsageDetails: CachedInputTokenCount / ReasoningTokenCount, already inside the input/output counts.
-//   • Anthropic (raw MessageResponse.Usage): input_tokens EXCLUDES cache_read_input_tokens and
+//   • Anthropic (raw Message.Usage): input_tokens EXCLUDES cache_read_input_tokens and
 //     cache_creation_input_tokens — the three are added to get the real prompt size.
 //   • AdditionalCounts: some adapters surface cache counts there (cache_read… / cache_creation…).
 //
@@ -55,12 +55,13 @@ public static class UsageReader
         }
 
         // Anthropic reports the cache classes beside input_tokens, not inside it.
-        if (raw is Anthropic.SDK.Messaging.MessageResponse { Usage: { } au })
+        if (raw is Anthropic.Models.Messages.Message { Usage: { } au })
         {
-            cacheRead = au.CacheReadInputTokens;
-            cacheWrite = au.CacheCreationInputTokens;
+            cacheRead = au.CacheReadInputTokens ?? 0;
+            cacheWrite = au.CacheCreationInputTokens ?? 0;
             input = au.InputTokens + cacheRead + cacheWrite;
             output = au.OutputTokens;
+            reasoning = au.OutputTokensDetails?.ThinkingTokens ?? reasoning;
         }
 
         if (usage is null && input == 0 && output == 0)

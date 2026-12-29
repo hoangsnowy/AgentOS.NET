@@ -15,6 +15,10 @@ updates:
     groups:
       nuget-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # 13 speaks API version 2026-10-21 (no temperature): a decision about the agents, not a bump. See Directory.Packages.props.
+      - dependency-name: "Anthropic"
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions used by the workflows in .github/workflows/.
   - package-ecosystem: "github-actions"

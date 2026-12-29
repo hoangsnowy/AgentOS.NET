@@ -21,7 +21,10 @@
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.1.0" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <PackageVersion Include="Azure.Extensions.AspNetCore.DataProtection.Keys" Version="1.6.5" />
-    <PackageVersion Include="Anthropic.SDK" Version="5.10.0" />
+    <!-- Anthropic's official SDK. Its IChatClient adapter has to match the Microsoft.Extensions.AI that MAF brings; ClaudeSdkTests
+         send requests through both. Stay below 13: from there on the SDK speaks API version 2026-10-21, which takes no temperature,
+         and its adapter drops ours without a word, so agents on Claude 4.x would run at 1.0. Decide that with issue 369. -->
+    <PackageVersion Include="Anthropic" Version="12.60.0" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <!-- Host-level integration tests (WebApplicationFactory over the real Api / Web Program). -->
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />

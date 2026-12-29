@@ -1,7 +1,7 @@
 // SDK-based provider client: a keyed pool of Microsoft.Extensions.AI IChatClient instances (one per
 // API key) selected by ApiKeyRouter, with round-robin + rate-limit (429) failover. Provider-agnostic
 // — the key->IChatClient factory and the "is this a rate-limit error" predicate are injected, so the
-// same class serves Claude (Anthropic.SDK) and Azure OpenAI (Azure.AI.OpenAI).
+// same class serves Claude (Anthropic) and Azure OpenAI (Azure.AI.OpenAI).
 
 using System;
 using System.Collections.Concurrent;

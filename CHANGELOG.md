@@ -95,6 +95,10 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 - **Member management on Keycloak 26.8.** The setup script of the compose and Helm installs gives the `agentos-admin` service
   account the client scope that newer Keycloak versions ask for. The shipped version is still 26.6, which has no such scope.
+- **Claude with your own API key works again.** Every call failed at run time, because the SDK in use no longer matched the AI
+  libraries it runs on. The gateway uses Anthropic's official SDK now. Runs on a paired computer were not affected.
+- **An answer that breaks off is no result.** When a model stops at its output limit, declines, or can't meet the asked-for form,
+  the run says so in plain words and what to change, instead of "not parseable JSON". Its tokens still count toward the budget.
 - **A run keeps the answer it gave.** When a helper agent finished in the background after the answer, the CLI's closing
   small talk replaced it, and the run was asked for its answer again.
 - **A closed pull request ends the work on it.** After a person closed a task's pull request, the next request to the AI

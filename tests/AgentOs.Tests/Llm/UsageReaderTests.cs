@@ -32,13 +32,7 @@ public sealed class UsageReaderTests
     public void Normalize_AnthropicRaw_AddsCacheClassesToTheirInputTokens()
     {
         // Anthropic: input_tokens EXCLUDES cache reads/writes; the adapter only copies input_tokens.
-        var raw = new Anthropic.SDK.Messaging.MessageResponse
-        {
-            Usage = new Anthropic.SDK.Messaging.Usage
-            {
-                InputTokens = 300, CacheReadInputTokens = 9_000, CacheCreationInputTokens = 700, OutputTokens = 400,
-            },
-        };
+        var raw = ClaudeMessage(input: 300, cacheRead: 9_000, cacheWrite: 700, output: 400, thinking: 250);
         var u = UsageReader.Read(UsageReader.Normalize(new UsageDetails { InputTokenCount = 300, OutputTokenCount = 400 }, raw));
 
         u.Input.ShouldBe(10_000);
@@ -46,7 +40,16 @@ public sealed class UsageReaderTests
         u.CacheWrite.ShouldBe(700);
         u.FreshInput.ShouldBe(300);
         u.Output.ShouldBe(400);
+        u.Reasoning.ShouldBe(250);
     }
+
+    // The SDK's own type, read from JSON as the API sends it.
+    private static Anthropic.Models.Messages.Message ClaudeMessage(int input, int cacheRead, int cacheWrite, int output, int thinking = 0)
+        => System.Text.Json.JsonSerializer.Deserialize<Anthropic.Models.Messages.Message>($$"""
+            { "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "content": [], "stop_reason": "end_turn", "stop_sequence": null,
+              "usage": { "input_tokens": {{input}}, "cache_read_input_tokens": {{cacheRead}}, "cache_creation_input_tokens": {{cacheWrite}},
+                         "output_tokens": {{output}}, "output_tokens_details": { "thinking_tokens": {{thinking}} } } }
+            """)!;
 
     [Fact]
     public void Normalize_AdditionalCounts_PicksUpAdapterCacheKeys()
@@ -78,9 +81,9 @@ public sealed class UsageReaderTests
     {
         // FunctionInvokingChatClient sums each turn's UsageDetails (incl. AdditionalCounts).
         var turn1 = UsageReader.Normalize(new UsageDetails { InputTokenCount = 1_000, OutputTokenCount = 50 },
-            new Anthropic.SDK.Messaging.MessageResponse { Usage = new Anthropic.SDK.Messaging.Usage { InputTokens = 100, CacheCreationInputTokens = 900, OutputTokens = 50 } })!;
+            ClaudeMessage(input: 100, cacheRead: 0, cacheWrite: 900, output: 50))!;
         var turn2 = UsageReader.Normalize(new UsageDetails { InputTokenCount = 200, OutputTokenCount = 80 },
-            new Anthropic.SDK.Messaging.MessageResponse { Usage = new Anthropic.SDK.Messaging.Usage { InputTokens = 200, CacheReadInputTokens = 900, OutputTokens = 80 } })!;
+            ClaudeMessage(input: 200, cacheRead: 900, cacheWrite: 0, output: 80))!;
         turn1.Add(turn2);
 
         var u = UsageReader.Read(turn1);
