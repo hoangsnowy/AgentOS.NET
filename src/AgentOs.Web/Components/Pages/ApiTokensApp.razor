@@ -92,17 +92,17 @@ else
                     {
                         var active = t.IsActive(DateTimeOffset.UtcNow);
                         <tr>
-                            <td><strong>@t.Name</strong><br /><span class="muted">by @t.CreatedBy · @t.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd")</span></td>
-                            <td>@(t.Kind == ApiTokenKind.Service ? "Service account" : "Personal")</td>
+                            <td><strong>@t.Name</strong><br /><span class="muted">by @t.CreatedBy · <span class="nowrap">@t.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd")</span></span></td>
+                            <td class="nowrap">@(t.Kind == ApiTokenKind.Service ? "Service account" : "Personal")</td>
                             <td><code>aos_@(t.Prefix)_…</code></td>
                             <td>@ApiTokenScopes.Highest(t.Scopes)</td>
-                            <td>@t.ExpiresAtUtc.ToLocalTime().ToString("yyyy-MM-dd")</td>
-                            <td>@(t.LastUsedAtUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
+                            <td class="nowrap">@t.ExpiresAtUtc.ToLocalTime().ToString("yyyy-MM-dd")</td>
+                            <td class="nowrap">@(t.LastUsedAtUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
                             <td><span class="badge @(active ? "ok" : t.RevokedAtUtc is not null ? "err" : "warn")">@(active ? "active" : t.RevokedAtUtc is not null ? "revoked" : "expired")</span></td>
                             <td class="actions">
                                 @if (t.RevokedAtUtc is null)
                                 {
-                                    <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Danger" OnClick="() => RevokeAsync(t)" Disabled="_busy" Title="@($"Revoke {t.Name}")">Revoke</Btn>
+                                    <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Danger" OnClick="() => _confirmRevoke = t" Disabled="_busy" Title="@($"Revoke {t.Name}")">Revoke</Btn>
                                 }
                             </td>
                         </tr>
@@ -112,6 +112,20 @@ else
         }
     </Panel>
 }
+
+<Dialog Show="_confirmRevoke is not null" Title="Revoke token" Width="380" Destructive="true" OnClose="@(() => _confirmRevoke = null)">
+    <ChildContent>
+        @if (_confirmRevoke is not null)
+        {
+            <p>Revoke <strong>@_confirmRevoke.Name</strong>?</p>
+            <p class="muted">Every script, pipeline or extension that uses it stops working at once. This cannot be undone.</p>
+        }
+    </ChildContent>
+    <Footer>
+        <Btn OnClick="@(() => _confirmRevoke = null)" Disabled="_busy">Cancel</Btn>
+        <Btn Variant="Btn.ButtonVariant.Danger" OnClick="ConfirmRevokeAsync" Loading="_busy">Revoke</Btn>
+    </Footer>
+</Dialog>
 
 @code {
     private static readonly int[] StandardDays = [7, 30, 90, 180, 365];
@@ -130,6 +144,7 @@ else
     private int _days = 90;
     private int _maxDays = ApiTokenFormat.DefaultMaxLifetimeDays;
     private string? _newToken;
+    private ApiTokenInfo? _confirmRevoke;
     private IReadOnlyList<ApiTokenInfo>? _rows;
 
     protected override async Task OnInitializedAsync()
@@ -189,9 +204,9 @@ else
         }
     }
 
-    private async Task RevokeAsync(ApiTokenInfo token)
+    private async Task ConfirmRevokeAsync()
     {
-        if (_tenantId is not { } tenant) { return; }
+        if (_tenantId is not { } tenant || _confirmRevoke is not { } token) { return; }
         _busy = true;
         try
         {
@@ -200,6 +215,7 @@ else
         }
         finally
         {
+            _confirmRevoke = null;
             _busy = false;
         }
     }

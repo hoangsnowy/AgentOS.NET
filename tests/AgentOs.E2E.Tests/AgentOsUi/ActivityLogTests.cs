@@ -23,7 +23,7 @@ public sealed class ActivityLogTests : IClassFixture<AgentOsPageFixture>
 
         await Assertions.Expect(win.Locator(".prefs-cat", new() { HasTextString = "Evidence" })).ToHaveCountAsync(0);
         await win.Locator(".prefs-cat", new() { HasTextString = "Activity log" }).ClickAsync();
-        await Assertions.Expect(win.Locator(".page-title", new() { HasTextString = "Audit log" })).ToBeVisibleAsync();
+        await Assertions.Expect(win.Locator(".page-title", new() { HasTextString = "Activity log" })).ToBeVisibleAsync();
         await win.Locator(".board-tab", new() { HasTextString = "Tool calls" }).ClickAsync();
         await Assertions.Expect(win.Locator(".page-title", new() { HasTextString = "Evidence" })).ToBeVisibleAsync();
 
