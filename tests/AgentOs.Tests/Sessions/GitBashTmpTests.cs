@@ -3,6 +3,7 @@
 // member's open windows nor other tests are involved.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -17,8 +18,25 @@ public sealed class GitBashTmpTests : IDisposable
     private static readonly string[] Programs = ["cat.exe", "cygpath.exe"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("agentos-gitbash-").FullName;
+    private readonly List<Process> _started = [];
 
-    public void Dispose() => _ = TestFiles.TryIo(() => Directory.Delete(_root, recursive: true));
+    // Also after a failed assertion: no program and no copy is left behind.
+    public void Dispose()
+    {
+        foreach (var program in _started)
+        {
+            _ = TestFiles.TryIo(() =>
+            {
+                if (!program.HasExited)
+                {
+                    program.Kill();
+                    program.WaitForExit(5_000);
+                }
+            });
+            program.Dispose();
+        }
+        _ = TestFiles.TryIo(() => Directory.Delete(_root, recursive: true));
+    }
 
     private string Folder(params string[] parts) => Directory.CreateDirectory(Path.Join([_root, .. parts])).FullName;
 
@@ -32,44 +50,54 @@ public sealed class GitBashTmpTests : IDisposable
     }
 
     [Theory]
-    [InlineData("cmd", "git.exe")]
-    [InlineData("bin", "bash.exe")]
-    [InlineData("mingw64/bin", "git.exe")]
-    [InlineData("usr/bin", "bash.exe")]
-    public void FindGitRoot_TheOneOnThePath(string folder, string program)
+    [InlineData("cmd", false)]
+    [InlineData("bin", false)]
+    [InlineData("mingw64/bin", false)]
+    [InlineData("mingw64/bin", true)]   // as some installers write it: with a separator at the end
+    public void FindGitRoot_TheOneOnThePath(string folder, bool separatorAtTheEnd)
     {
         var git = FakeGit("Git");
         var onPath = Folder(["Git", .. folder.Split('/')]);
-        File.WriteAllText(Path.Join(onPath, program), "");
+        File.WriteAllText(Path.Join(onPath, "git.exe"), "");
+        if (separatorAtTheEnd) { onPath += Path.DirectorySeparatorChar; }
 
         GitBashTmp.FindGitRoot(name => name == "PATH" ? string.Join(Path.PathSeparator, Folder("tools"), onPath) : null).ShouldBe(git);
     }
 
+    // Claude Code's order. Holding another Git's /tmp would do nothing for the one its Bash uses.
     [Fact]
-    public void FindGitRoot_ClaudeCodesOwnBash_ComesFirst()
+    public void FindGitRoot_TheOneClaudeCodeUses()
     {
-        var portable = FakeGit("PortableGit");
-        var installed = FakeGit("Git");
-        File.WriteAllText(Path.Join(Folder("Git", "cmd"), "git.exe"), "");
-
-        GitBashTmp.FindGitRoot(name => name switch
+        var told = FakeGit("PortableGit");
+        var installed = FakeGit("programs/Git");
+        var onPath = FakeGit("msys64");
+        File.WriteAllText(Path.Join(Folder("msys64", "cmd"), "git.exe"), "");
+        var env = new Dictionary<string, string>
         {
-            GitBashTmp.BashPathVariable => Path.Join(portable, "bin", "bash.exe"),
-            "PATH" => Path.Join(installed, "cmd"),
-            _ => null,
-        }).ShouldBe(portable);
+            [GitBashTmp.BashPathVariable] = Path.Join(told, "bin", "bash.exe"),
+            ["ProgramFiles"] = Path.Join(_root, "programs"),
+            ["PATH"] = Path.Join(onPath, "cmd"),
+        };
+
+        GitBashTmp.FindGitRoot(env.GetValueOrDefault).ShouldBe(told);
+        env.Remove(GitBashTmp.BashPathVariable);
+        GitBashTmp.FindGitRoot(env.GetValueOrDefault).ShouldBe(Path.GetFullPath(installed));
+        env.Remove("ProgramFiles");
+        GitBashTmp.FindGitRoot(env.GetValueOrDefault).ShouldBe(onPath);
     }
 
-    // C:\Windows\System32\bash.exe is WSL: it has no /tmp of ours.
+    // C:\Windows\System32\bash.exe is WSL's, and MSYS2 has a bash of its own: neither says where Git is.
     [Fact]
-    public void FindGitRoot_ABashThatIsNotGits_IsNone()
+    public void FindGitRoot_ABashOnThePath_IsNotGit()
     {
-        File.WriteAllText(Path.Join(Folder("System32"), "bash.exe"), "");
+        var msys = FakeGit("msys64");
+        File.WriteAllText(Path.Join(msys, "usr", "bin", "bash.exe"), "");
 
-        GitBashTmp.FindGitRoot(name => name == "PATH" ? Path.Join(_root, "System32") : null).ShouldBeNull();
+        GitBashTmp.FindGitRoot(name => name == "PATH" ? Path.Join(msys, "usr", "bin") : null).ShouldBeNull();
         GitBashTmp.FindGitRoot(_ => null).ShouldBeNull();
         using var none = new GitBashTmp(null);
         none.Ensure().ShouldBeFalse();
+        none.EnsureAndTell().ShouldBeNull();
     }
 
     // ── What /tmp is ──
@@ -92,21 +120,25 @@ public sealed class GitBashTmpTests : IDisposable
         return Path.Join(_root, "private");
     }
 
-    private static Process Start(string git, string program, string temp, params string[] args)
+    private Process Start(string git, string program, string temp, params string[] args)
     {
         var psi = new ProcessStartInfo(Path.Join(git, "usr", "bin", program), args) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
         psi.Environment["TEMP"] = temp;
         psi.Environment["TMP"] = temp;
-        return Process.Start(psi)!;
+        var started = Process.Start(psi)!;
+        _started.Add(started);
+        return started;
     }
 
     // A Git Bash window (any program of it counts) opened with this temp folder, once it is up.
-    private static Process Window(string git, string temp)
+    private Process Window(string git, string temp)
     {
         var window = Start(git, "cat.exe", temp);
         window.StandardInput.WriteLine("up");
         window.StandardInput.Flush();
-        window.StandardOutput.ReadLine().ShouldBe("up");
+        var answer = window.StandardOutput.ReadLineAsync();
+        answer.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        answer.Result.ShouldBe("up");
         return window;
     }
 
@@ -114,13 +146,12 @@ public sealed class GitBashTmpTests : IDisposable
     {
         window.StandardInput.Close();
         window.WaitForExit(5_000).ShouldBeTrue();
-        window.Dispose();
     }
 
     // What /tmp is for a program started with this temp folder.
-    private static string TmpFor(string git, string temp)
+    private string TmpFor(string git, string temp)
     {
-        using var ask = Start(git, "cygpath.exe", temp, "-w", "/tmp");
+        var ask = Start(git, "cygpath.exe", temp, "-w", "/tmp");
         var answer = ask.StandardOutput.ReadToEnd().Trim();
         ask.WaitForExit(5_000).ShouldBeTrue();
         return answer;
@@ -135,8 +166,8 @@ public sealed class GitBashTmpTests : IDisposable
         TmpFor(git, run).ShouldBe(run, StringCompareShould.IgnoreCase);   // alone, a shell's own TEMP is its /tmp
 
         using var tmp = new GitBashTmp(git, member);
-        tmp.Ensure().ShouldBeTrue();
-        tmp.Ensure().ShouldBeTrue();
+        tmp.EnsureAndTell().ShouldNotBeNull().ShouldContain(member);
+        tmp.EnsureAndTell().ShouldBeNull();   // said once
 
         TmpFor(git, run).ShouldBe(member, StringCompareShould.IgnoreCase);
         tmp.Dispose();
@@ -155,6 +186,7 @@ public sealed class GitBashTmpTests : IDisposable
         using var tmp = new GitBashTmp(git, member);
 
         tmp.Ensure().ShouldBeFalse();
+        tmp.EnsureAndTell().ShouldNotBeNull().ShouldContain(run);   // which folder it is, so that the member can tell why
         Close(first);
 
         TmpFor(git, member).ShouldBe(member, StringCompareShould.IgnoreCase);

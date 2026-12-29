@@ -5,8 +5,7 @@
 // /tmp, please create!").
 //
 // So the runner keeps one tiny Git Bash program running with the member's own TEMP for as long as it runs itself: /tmp stays
-// the member's. For a run it is therefore never its own folder: the guard refuses it (ScopedWriteGuard.cs), and the run's temp
-// folder is $TMPDIR.
+// the member's. For a run it is therefore never its own folder, and the guard refuses it (ScopedWriteGuard.cs).
 
 using System.ComponentModel;
 using System.Diagnostics;
@@ -26,6 +25,8 @@ internal sealed class GitBashTmp : IDisposable
     private readonly string _temp;
     private readonly object _gate = new();
     private Process? _holder;
+    private string? _elsewhere;   // what /tmp was when it wasn't the member's
+    private string? _told;
 
     /// <summary>For the Git Bash installed in <paramref name="gitRoot"/> (null: there is none, nothing is ever held);
     /// <paramref name="temp"/> is the member's temp folder (default: this process's).</summary>
@@ -50,11 +51,16 @@ internal sealed class GitBashTmp : IDisposable
         {
             if (_holder is { HasExited: false }) { return true; }
             Release();
+            _elsewhere = null;
             try
             {
                 // It waits for input that never comes, and exits by itself when this runner is gone (its input closes).
                 _holder = Start("cat.exe");
-                if (_holder is not null && IsUp(_holder) && IsMembersTemp(TmpNow())) { return true; }
+                if (_holder is not null && IsUp(_holder))
+                {
+                    _elsewhere = TmpNow();
+                    if (IsMembersTemp(_elsewhere)) { return true; }
+                }
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException or AggregateException)
             {
@@ -65,6 +71,21 @@ internal sealed class GitBashTmp : IDisposable
         }
     }
 
+    /// <summary><see cref="Ensure"/>, and what to tell the member about it: a line when something changed since the last time, else null.</summary>
+    internal string? EnsureAndTell()
+    {
+        if (_gitRoot is null) { return null; }
+        lock (_gate)
+        {
+            var line = Ensure() ? $"[agent] Git Bash's /tmp stays {_temp} while this runner runs."
+                : string.IsNullOrEmpty(_elsewhere) ? "[agent] Git Bash couldn't be asked what its /tmp is; trying again from time to time."
+                : $"[agent] Git Bash's /tmp is {_elsewhere} until every Git Bash program that is open now has closed; this runner keeps it on {_temp} after that.";
+            if (line == _told) { return null; }
+            _told = line;
+            return line;
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
@@ -72,23 +93,26 @@ internal sealed class GitBashTmp : IDisposable
     }
 
     /// <summary>
-    /// The Git for Windows folder whose Bash the CLI uses: the one Claude Code is told about, else the git (or bash) on the
-    /// PATH, else where its installer puts it; null when there is none. (System32's <c>bash.exe</c> is WSL, not Git Bash.)
+    /// The Git for Windows folder whose Bash the CLI uses, looked for in Claude Code's order: the one it is told about, where the
+    /// installer puts it, the git on the PATH (a bash there may be WSL's or MSYS2's own); then a member's own installation. Null
+    /// when there is none.
     /// </summary>
     internal static string? FindGitRoot(Func<string, string?> env)
     {
         ArgumentNullException.ThrowIfNull(env);
         var onPath = (env("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(dir => File.Exists(Path.Join(dir, "git.exe")) || File.Exists(Path.Join(dir, "bash.exe")));
+            .Where(dir => File.Exists(Path.Join(dir, "git.exe")));
+        string? In(string variable, params string[] folder) => env(variable) is { Length: > 0 } parent ? Path.Join([parent, .. folder]) : null;
         IEnumerable<string?> folders =
         [
             env(BashPathVariable) is { Length: > 0 } bash ? Path.GetDirectoryName(bash) : null,
+            In("ProgramFiles", "Git"),
+            In("ProgramFiles(x86)", "Git"),
             .. onPath,
-            env("ProgramFiles") is { Length: > 0 } programs ? Path.Join(programs, "Git") : null,
-            env("LOCALAPPDATA") is { Length: > 0 } local ? Path.Join(local, "Programs", "Git") : null,
+            In("LOCALAPPDATA", "Programs", "Git"),
         ];
-        return folders.Select(RootAbove).FirstOrDefault(root => root is not null);
+        return folders.Select(f => RootAbove(f is null ? null : Path.TrimEndingDirectorySeparator(f))).FirstOrDefault(root => root is not null);
     }
 
     // <root>\cmd, <root>\bin, <root>\usr\bin and <root>\mingw64\bin all lead to <root>.
@@ -111,7 +135,8 @@ internal sealed class GitBashTmp : IDisposable
     {
         holder.StandardInput.WriteLine("up");
         holder.StandardInput.Flush();
-        return holder.StandardOutput.ReadLineAsync().Wait(AnswerMs);
+        var answer = holder.StandardOutput.ReadLineAsync();
+        return answer.Wait(AnswerMs) && answer.Result == "up";
     }
 
     // What /tmp is for every Git Bash program right now.
@@ -159,6 +184,7 @@ internal sealed class GitBashTmp : IDisposable
         };
         psi.Environment["TEMP"] = _temp;
         psi.Environment["TMP"] = _temp;
+        psi.Environment["LC_ALL"] = "C.UTF-8";   // folder names as UTF-8, whatever the member's locale is
         return Process.Start(psi);
     }
 

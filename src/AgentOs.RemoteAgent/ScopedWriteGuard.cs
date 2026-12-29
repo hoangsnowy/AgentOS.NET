@@ -126,15 +126,34 @@ internal sealed class GuardContext
     public bool WrittenByRun(string fullPath) =>
         Written.Exists(w => ScopedWriteGuard.IsInside(fullPath, w)) || WrittenEarlier(fullPath);
 
-    /// <summary>The value of a variable the guard can vouch for, or null.</summary>
-    public string? Variable(string name, string? cwd) => name.ToUpperInvariant() switch
+    /// <summary>Whether the command being checked is PowerShell's: its <c>$TMPDIR</c> is an empty variable of its own, not the
+    /// environment's — that one is <c>$env:TMPDIR</c>.</summary>
+    public bool PowerShell { get; set; }
+
+    /// <summary>The text of the command being checked, with those it runs.</summary>
+    public string CommandText { get; set; } = string.Empty;
+
+    /// <summary>The value of a variable (<c>TMPDIR</c>, PowerShell's <c>env:TMPDIR</c>) the guard can vouch for; null for any other,
+    /// and for one the command may have set itself.</summary>
+    public string? Variable(string name, string? cwd)
     {
-        "TEMP" or "TMP" or "TMPDIR" or "AGENTOS_RUN_TMP" => TempDir,
-        "AGENTOS_RUN_DIR" => RunDir,
-        "PWD" => cwd,
-        "HOME" or "USERPROFILE" => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        _ => null,
-    };
+        ArgumentNullException.ThrowIfNull(name);
+        var environment = name.StartsWith("env:", StringComparison.OrdinalIgnoreCase);
+        var key = environment ? name[4..] : name;
+        // Bash tells $tmpdir from $TMPDIR. PowerShell doesn't for its own variables, nor Windows for the environment's.
+        if (PowerShell && (!environment || OperatingSystem.IsWindows())) { key = key.ToUpperInvariant(); }
+        var value = key switch
+        {
+            "TEMP" or "TMP" or "TMPDIR" or "AGENTOS_RUN_TMP" => TempDir,
+            "AGENTOS_RUN_DIR" => RunDir,
+            "PWD" => cwd,
+            "HOME" or "USERPROFILE" => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            _ => null,
+        };
+        // The shell's own in PowerShell too: $PWD and $HOME.
+        var environmentNeeded = PowerShell && key is not ("PWD" or "HOME");
+        return value is null || environment != environmentNeeded || ScopedWriteGuard.MaySet(CommandText, key, PowerShell) ? null : value;
+    }
 }
 
 /// <summary>The PreToolUse guard that keeps a scoped run's writes inside its run folder.</summary>
@@ -288,8 +307,7 @@ internal static partial class ScopedWriteGuard
             }
             // A network or skill-grant refusal carries its own explanation; the others are about the run folder.
             var explained = reason.EndsWith(NetworkNote, StringComparison.Ordinal) || reason.Contains(SkillGrantNote, StringComparison.Ordinal);
-            error.WriteLine(BlockedPrefix + " " + reason
-                + (explained ? string.Empty : " This run may only write inside its own folder (" + runDir + ")."));
+            error.WriteLine(BlockedPrefix + " " + reason + (explained ? string.Empty : " " + WhereToWrite(runDir, tempDir)));
             return 2;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -297,6 +315,15 @@ internal static partial class ScopedWriteGuard
             error.WriteLine(BlockedPrefix + " the call could not be checked (" + ex.GetType().Name + ").");
             return 2;
         }
+    }
+
+    // Real paths with forward slashes: they mean the same in Bash, in PowerShell (where $TMPDIR is empty) and to a file tool (which
+    // takes a variable for a folder's name).
+    private static string WhereToWrite(string runDir, string? tempDir)
+    {
+        static string Shown(string folder) => OperatingSystem.IsWindows() ? folder.Replace('\\', '/') : folder;
+        return "This run may only write inside its own folder (" + Shown(runDir) + ")"
+            + (string.IsNullOrWhiteSpace(tempDir) ? "." : " and its temp folder (" + Shown(tempDir) + ").");
     }
 
     /// <summary>Why the tool call in <paramref name="json"/> (a PreToolUse hook input) must not run, or null.</summary>
@@ -326,6 +353,7 @@ internal static partial class ScopedWriteGuard
     {
         ArgumentNullException.ThrowIfNull(ctx);
         if (string.IsNullOrWhiteSpace(path)) { return null; }
+        if (LeadingVariable().IsMatch(path)) { return $"'{path}' would be a folder of that very name: a file tool doesn't expand variables."; }
         if (Resolve(path, cwd) is not { } full) { return $"'{path}' can't be resolved."; }
         if (WriteProblem(full, path, ctx) is { } problem) { return problem; }
         ctx.Written.Add(full);
@@ -338,8 +366,8 @@ internal static partial class ScopedWriteGuard
         ArgumentNullException.ThrowIfNull(ctx);
         if (!ctx.IsWritable(full))
         {
-            return ctx.TempDir is not null && SharedTmp().IsMatch(shown)
-                ? $"'{shown}' is in this computer's shared temp folder, not the run's: use \"$TMPDIR\" instead of /tmp."
+            return SharedTmp().IsMatch(shown)
+                ? $"'{shown}' is in this computer's shared temp folder, which isn't the run's."
                 : $"'{shown}' is outside the run folder.";
         }
         if (!IsInside(full, ctx.RunDir)) { return null; }
@@ -499,6 +527,14 @@ internal static partial class ScopedWriteGuard
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(ctx);
         if (depth > MaxDepth) { return "the command nests other commands too deeply to be checked."; }
+        var outer = (ctx.PowerShell, ctx.CommandText);
+        (ctx.PowerShell, ctx.CommandText) = (powerShell, outer.CommandText + "\n" + command);
+        try { return CheckCommands(command, cwd, ctx, powerShell, depth); }
+        finally { (ctx.PowerShell, ctx.CommandText) = outer; }
+    }
+
+    private static string? CheckCommands(string command, string? cwd, GuardContext ctx, bool powerShell, int depth)
+    {
         ctx.CommandMentionsGrant |= MentionsGrant(command);
         if (powerShell && DotNetFileApi().IsMatch(command))
         {
@@ -538,7 +574,8 @@ internal static partial class ScopedWriteGuard
             if (target.Text.Length == 0 || NullTargets.Contains(target.Text)) { continue; }
             if (Expand(target, cwd, ctx) is not { } text) { return $"the redirection target '{target.Text}' is computed, so it can't be checked."; }
             if (cwd is null || Resolve(text, cwd) is not { } full) { return $"the redirection to '{target.Text}' can't be resolved."; }
-            if (WriteProblem(full, target.Text, ctx) is { } problem) { return "the redirection is refused: " + problem; }
+            // (Claude Code itself lets a redirection go to the run folder only, not to its temp folder.)
+            if (WriteProblem(full, target.Text, ctx) is { } problem) { return "the redirection is refused: " + problem + (ctx.IsWritable(full) ? "" : " Keep logs in the run folder."); }
             if (ShellSkillWrite(full, target.Text, ctx) is { } skill) { return "the redirection is refused: " + skill; }
             ctx.Written.Add(full);
         }
@@ -558,6 +595,7 @@ internal static partial class ScopedWriteGuard
         }
         if (start >= words.Count) { return null; }
         var programWord = words[start];
+        if (programWord.Braces) { return $"the command itself is a brace list ('{programWord.Text}'), so it can't be checked."; }
         var program = ProgramName(programWord.Text);
         var args = words.Skip(start + 1).ToList();
 
@@ -675,6 +713,7 @@ internal static partial class ScopedWriteGuard
     {
         foreach (var p in paths)
         {
+            if (p.Braces) { return $"'{what}' gets a brace list ('{p.Text}'): write the paths out, so that each can be checked."; }
             if (Expand(p, cwd, ctx) is not { } text) { return $"'{what}' gets a computed path ('{p.Text}'), so it can't be checked."; }
             if (Resolve(text, cwd) is not { } full) { return $"'{what} {p.Text}': the path can't be resolved."; }
             if (WriteProblem(full, p.Text, ctx) is { } problem) { return $"'{what} {p.Text}' is refused: " + problem; }
@@ -886,7 +925,7 @@ internal static partial class ScopedWriteGuard
         var at = args.FindIndex(a => a.Text.Equals("/c", StringComparison.OrdinalIgnoreCase) || a.Text.Equals("/k", StringComparison.OrdinalIgnoreCase));
         if (at < 0) { return simple.PipedIn || simple.StdinText || simple.Inputs.Count > 0 ? "'cmd' reads commands from its input, which can't be checked." : null; }
         var rest = args.Skip(at + 1).ToList();
-        if (rest.Exists(w => w.Dynamic)) { return "'cmd /c' runs a computed command."; }
+        if (rest.Exists(w => w.Dynamic || w.Text.Contains('%', StringComparison.Ordinal))) { return "'cmd /c' runs a computed command."; }
         // cmd reads backslashes literally: tokenise the rest like PowerShell does.
         return CheckCommand(string.Join(' ', rest.Select(w => Quote(w.Text))), cwd, ctx, powerShell: true, depth + 1);
     }
@@ -963,16 +1002,24 @@ internal static partial class ScopedWriteGuard
 
     private static readonly HashSet<string> CallOptions = new(StringComparer.Ordinal) { "-c", "--call" };
 
+    private static readonly HashSet<string> PmInstallsNothing = new(StringComparer.Ordinal)
+    {
+        "run", "run-script", "test", "t", "start", "stop", "restart", "exec", "x", "dlx", "ls", "list", "ll", "la", "outdated",
+        "root", "bin", "prefix", "view", "info", "show", "why", "explain",
+    };
+
     private static string? CheckPackageManager(string program, List<ShellWords.Word> args, ShellWords.Simple simple, string cwd,
         GuardContext ctx, bool powerShell, int depth)
     {
-        if (args.Exists(a => a.Text is "-g" or "--global" or "--location=global"))
-        {
-            return $"'{program} … {(args.Exists(a => a.Text == "-g") ? "-g" : "--global")}' installs outside the run folder.";
-        }
         if (CheckPaths(program, OptionValues(args, PmPathOptions), cwd, ctx, record: false) is { } path) { return path; }
         var positional = Positionals(args, PmValueOptions);
         var first = positional.FirstOrDefault()?.Text;
+        // After "--", and with a command that installs nothing, -g is the script's own (`playwright test -g "name"`).
+        if (args.TakeWhile(a => a.Text != "--").FirstOrDefault(a => a.Text is "-g" or "--global" or "--location=global") is { } global
+            && program is not ("npx" or "pnpx" or "bunx") && !PmInstallsNothing.Contains(first ?? string.Empty))
+        {
+            return $"'{program} … {global.Text}' installs outside the run folder.";
+        }
         if (program == "yarn" && first == "global") { return "'yarn global' installs outside the run folder."; }
         if (first == "pkg" && positional.Skip(1).FirstOrDefault()?.Text == "set" && positional.Skip(2).Any(p => p.Text.StartsWith("scripts.", StringComparison.Ordinal)))
         {
@@ -1051,7 +1098,7 @@ internal static partial class ScopedWriteGuard
         var afterSub = sub is null ? [] : args.SkipWhile(a => a.Text != sub).Skip(1).ToList();
         switch (sub)
         {
-            case "tool" when afterSub.Exists(a => a.Text is "-g" or "--global"):
+            case "tool" when afterSub.Exists(a => a.Text is "-g" or "--global") && afterSub[0].Text is not ("list" or "search"):
                 return "'dotnet tool … --global' installs outside the run folder.";
             case "run":
                 // A file-based app (.NET 10 `dotnet run app.cs` / `--file`) is code the run may have written.
@@ -1089,7 +1136,7 @@ internal static partial class ScopedWriteGuard
             {
                 var eq = pair.IndexOf('=', StringComparison.Ordinal);
                 if (eq <= 0 || !PathProperty().IsMatch(pair[..eq])) { continue; }
-                var value = new ShellWords.Word(pair[(eq + 1)..], args[i].Dynamic);
+                var value = args[i] with { Text = pair[(eq + 1)..] };
                 if (CheckPaths("dotnet -p:" + pair[..eq], [value], cwd, ctx, record: false) is { } reason) { return reason; }
             }
         }
@@ -1107,10 +1154,12 @@ internal static partial class ScopedWriteGuard
         "-O", "--output-document", "-P", "--directory-prefix", "-o", "--output-file", "-a", "--append-output",
     };
 
-    private static string? CheckDownload(string program, List<ShellWords.Word> args, string cwd, GuardContext ctx) =>
-        program == "curl"
-            ? CheckPaths("curl", OptionValues(args, CurlOutputs, "oDc"), cwd, ctx, record: true)
-            : CheckPaths("wget", OptionValues(args, WgetOutputs, "OPoa"), cwd, ctx, record: true);
+    private static string? CheckDownload(string program, List<ShellWords.Word> args, string cwd, GuardContext ctx)
+    {
+        var files = program == "curl" ? OptionValues(args, CurlOutputs, "oDc") : OptionValues(args, WgetOutputs, "OPoa");
+        // `curl -o /dev/null -w '%{http_code}'`: a server being waited for, nothing is written.
+        return CheckPaths(program, files.Where(f => !NullTargets.Contains(f.Text)), cwd, ctx, record: true);
+    }
 
     // `sed -i` / `--in-place` rewrites its file operands (the first operand is the script unless -e / -f gave one). GNU
     // takes the backup suffix attached (`-i.bak`), BSD as the next word (`-i ''`).
@@ -1359,6 +1408,8 @@ internal static partial class ScopedWriteGuard
     {
         ArgumentNullException.ThrowIfNull(word);
         ArgumentNullException.ThrowIfNull(ctx);
+        // {a,b} is several words, and ~name another user's home folder (Bash).
+        if (word.Braces || (!ctx.PowerShell && !word.Quoted && word.Text.StartsWith('~') && !IsHomePath(word.Text))) { return null; }
         if (!word.Dynamic) { return word.Text; }
         var t = word.Text;
         var sb = new StringBuilder();
@@ -1391,11 +1442,31 @@ internal static partial class ScopedWriteGuard
                 name = t[(i + 1)..j];
                 i = j;
             }
-            if (name.StartsWith("env:", StringComparison.OrdinalIgnoreCase)) { name = name[4..]; }
             if (name.Length == 0 || ctx.Variable(name, cwd) is not { } v) { return null; }
             sb.Append(v);
         }
         return sb.ToString();
+    }
+
+    /// <summary>Whether <paramref name="command"/> may set the variable <paramref name="name"/> before it uses it: it names it other than
+    /// by its value (<c>TMPDIR=/tmp</c>, <c>read TMPDIR</c>, <c>Set-Item env:TMPDIR …</c>), or assigns to it the PowerShell way.</summary>
+    internal static bool MaySet(string command, string name, bool powerShell)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(name);
+        var comparison = powerShell ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        for (var at = command.IndexOf(name, comparison); at >= 0; at = command.IndexOf(name, at + name.Length, comparison))
+        {
+            static bool Letter(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+            var end = at + name.Length;
+            if ((at > 0 && Letter(command[at - 1])) || (end < command.Length && Letter(command[end]))) { continue; } // part of a longer name
+            var before = command.AsSpan(0, at);
+            if (before.EndsWith("env:", StringComparison.OrdinalIgnoreCase)) { before = before[..^4]; }
+            if (before.EndsWith("{")) { before = before[..^1]; }
+            if (!before.EndsWith("$")) { return true; }
+            if (powerShell && PowerShellAssignment().IsMatch(command[end..])) { return true; }
+        }
+        return false;
     }
 
     private static string? KnownSubstitution(string body, string? cwd, GuardContext ctx) => body switch
@@ -1444,6 +1515,14 @@ internal static partial class ScopedWriteGuard
     // "/tmp", "/tmp/x", also behind an option ("-o:/tmp/x", "--artifact-dir=/tmp/x") or quotes.
     [GeneratedRegex("(^|[=:\"'])/tmp(/|$|[\"'])", RegexOptions.CultureInvariant)]
     private static partial Regex SharedTmp();
+
+    // A file tool's path that starts with a variable of the run: $TMPDIR/x, ${TMPDIR}/x, $env:TEMP\x, %TEMP%\x.
+    [GeneratedRegex(@"^(\$\{?(env:)?(TEMP|TMP|TMPDIR|AGENTOS_RUN_TMP|AGENTOS_RUN_DIR|PWD|HOME|USERPROFILE)\}?|%(TEMP|TMP|TMPDIR|USERPROFILE)%)([\\/]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex LeadingVariable();
+
+    // What follows a variable that is assigned to: "= x", "+= x", "}= x" — not "==".
+    [GeneratedRegex(@"^\}?\s*(\?\?|[-+*/%])?=(?!=)", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex PowerShellAssignment();
 
     /// <summary>Windows: a Git Bash drive path ("/c" or "/c/Users/…") is "C:\…". Anything else is returned as it is.</summary>
     internal static string FromGitBash(string path) =>
@@ -1635,8 +1714,9 @@ internal static partial class ScopedWriteGuard
 internal static class ShellWords
 {
     /// <summary>One word of a command, unquoted. <see cref="Dynamic"/>: its value is only known when the shell runs;
-    /// <see cref="Quoted"/>: it started with a quote (in PowerShell a quoted string on its own is a value, not a command).</summary>
-    internal sealed record Word(string Text, bool Dynamic, bool Quoted = false);
+    /// <see cref="Quoted"/>: it started with a quote (in PowerShell a quoted string on its own is a value, not a command);
+    /// <see cref="Braces"/>: Bash makes several words of it (<c>{a,b}</c>, <c>{1..3}</c>).</summary>
+    internal sealed record Word(string Text, bool Dynamic, bool Quoted = false, bool Braces = false);
 
     /// <summary>One simple command: its words, where its output goes (<paramref name="Redirects"/>), the files it reads
     /// (<paramref name="Inputs"/>), the command substitutions it runs first, whether a pipe feeds it, and whether a heredoc
@@ -1664,6 +1744,9 @@ internal static class ShellWords
         private bool _pipedIn;
         private bool _stdinText;
         private bool _quoted;
+        private int _braceDepth;
+        private bool _braceList;
+        private bool _braces;
         private Target _target;
 
         private char Escape => powerShell ? '`' : '\\';
@@ -1729,8 +1812,22 @@ internal static class ShellWords
                 return i + 2;
             }
             _inWord = true;
+            if (!powerShell) { FollowBraces(ch); }
             _current.Append(ch);
             return i + 1;
+        }
+
+        // Unquoted, in one word: a brace with a comma or two dots in it.
+        private void FollowBraces(char ch)
+        {
+            if (ch == '{') { _braceDepth++; return; }
+            if (_braceDepth == 0) { return; }
+            if (ch == ',' || (ch == '.' && _current.Length > 0 && _current[^1] == '.')) { _braceList = true; }
+            else if (ch == '}')
+            {
+                _braceDepth--;
+                _braces |= _braceList;
+            }
         }
 
         private void ResetWord()
@@ -1739,6 +1836,7 @@ internal static class ShellWords
             _inWord = false;
             _dynamic = false;
             _quoted = false;
+            (_braceDepth, _braceList, _braces) = (0, false, false);
         }
 
         private void EndWord()
@@ -1746,7 +1844,7 @@ internal static class ShellWords
             if (!_inWord) { return; }
             // PowerShell takes either separator on every OS; elsewhere a backslash would be part of a file name.
             var value = powerShell && !OperatingSystem.IsWindows() ? _current.ToString().Replace('\\', '/') : _current.ToString();
-            var word = new Word(value, _dynamic, _quoted);
+            var word = new Word(value, _dynamic, _quoted, _braces);
             switch (_target)
             {
                 case Target.Output: _redirects.Add(word); break;

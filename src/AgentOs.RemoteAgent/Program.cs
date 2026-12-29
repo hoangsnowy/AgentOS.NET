@@ -310,11 +310,14 @@ AgentOs.RemoteAgent.RunContinuation.SweepLeftovers(
 // The runs' own temp folders (<run>.tmp) a crashed runner left — no run is in flight yet.
 AgentOs.RemoteAgent.RunsRootWatch.SweepTempLeftovers(
     Environment.GetEnvironmentVariable("REMOTE_AGENT_WORKROOT") ?? AgentOs.RemoteAgent.ScopedAutonomy.DefaultRoot());
-// Git Bash has one /tmp for all of this user's Git Bash programs; it stays the user's own temp folder (GitBashTmp.cs).
-if (AgentOs.RemoteAgent.GitBashTmp.Shared.Ensure())
+// Git Bash has one /tmp for all of this user's Git Bash programs; it stays the user's own temp folder (GitBashTmp.cs). Another
+// program may have set it before this runner came, so it looks again from time to time, and before each run.
+static void KeepTmp()
 {
-    Console.WriteLine($"[agent] Git Bash's /tmp stays {Path.GetTempPath()} while this runner runs.");
+    if (AgentOs.RemoteAgent.GitBashTmp.Shared.EnsureAndTell() is { } line) { Console.WriteLine(line); }
 }
+KeepTmp();
+using var tmpSweep = new Timer(_ => KeepTmp(), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
 using var keptSweep = new Timer(_ =>
 {
     foreach (var stale in kept.Expired(DateTimeOffset.UtcNow)) { AgentOs.RemoteAgent.RunContinuation.Discard(stale); }
@@ -433,7 +436,7 @@ static async Task<AgentOs.RemoteAgent.RunnerReply> RunLlmAsync(RemoteExecRequest
             guardLedger = AgentOs.RemoteAgent.ScopedWriteGuard.LedgerPath(settingsFolder, runDir);
             Directory.CreateDirectory(runTemp!);
             // Before the run's first shell: Git Bash's /tmp stays the member's, not this run's temp folder.
-            _ = AgentOs.RemoteAgent.GitBashTmp.Shared.Ensure();
+            KeepTmp();
             args = [.. args, "--settings", guardSettings];
         }
 
