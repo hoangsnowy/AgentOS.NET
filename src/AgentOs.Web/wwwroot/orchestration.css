@@ -183,8 +183,8 @@ a.syn-nav-item { text-decoration: none; }
 .syn-menu-pop .menu-sep { height: 1px; background: var(--syn-border); margin: 4px 2px; }
 
 /* primary "+ Add" toolbar button + the little keycap */
-.syn-btn.primary { background: var(--syn-blue); border-color: transparent; color: #fff; }
-.syn-btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.syn-btn.primary { background: var(--accent-fill); border-color: transparent; color: #fff; }
+.syn-btn.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
 /* icon-only toolbar buttons (undo / redo) */
 .syn-btn.icon { padding: 6px 9px; }
 .syn-btn:disabled { opacity: .4; cursor: default; }
@@ -192,7 +192,7 @@ a.syn-nav-item { text-decoration: none; }
     font: inherit; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px;
     border: 1px solid var(--syn-border-2); background: var(--syn-panel-2); color: var(--syn-muted);
 }
-.syn-btn.primary .syn-kbd { border-color: rgba(255,255,255,.4); background: rgba(255,255,255,.15); color: #fff; }
+.syn-btn.primary .syn-kbd { border-color: rgba(255,255,255,.4); background: rgba(0,0,0,.15); color: #fff; }
 
 /* ---------- command palette (⌘K) ---------- */
 .syn-palette-scrim {
@@ -302,7 +302,7 @@ a.syn-nav-item { text-decoration: none; }
     box-shadow: 0 6px 18px var(--syn-shadow); user-select: none; transition: box-shadow .15s, border-color .15s;
 }
 .step-node .sn-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; background: var(--syn-head); }
-.step-node .sn-ico { font-size: 13px; opacity: .9; }
+.step-node .sn-ico { font-size: 13px; }
 /* Agent + evaluator nodes show the agent itself (AgentMascot), floated in the body so the title keeps the
    full head width. flow-root contains the float. No filter on it: a filter over
    animated content re-rasterizes every frame. */
@@ -340,7 +340,9 @@ a.syn-nav-item { text-decoration: none; }
 .step-node.run-running { border-color: var(--syn-blue); box-shadow: 0 0 0 1px var(--syn-blue), 0 0 18px rgba(92,200,255,.35); }
 .step-node.run-done { border-color: var(--syn-green-border); }
 .step-node.run-failed { border-color: var(--syn-danger-border); box-shadow: 0 0 0 1px var(--syn-human), 0 0 16px rgba(192,86,106,.35); }
-.step-node.run-skipped { border-style: dashed; opacity: .55; }
+/* Quiet, not faded: a skipped or switched-off step still has to be read. */
+.step-node.run-skipped { border-style: dashed; box-shadow: none; background: var(--syn-panel-2); }
+.step-node.run-skipped .sn-title { color: var(--syn-text-dim); }
 /* canned = completed on offline canned output (no model called) — muted, never the green "done" look */
 .step-node.run-canned { border-color: var(--syn-faint); border-style: dashed; }
 .step-node.is-selected { border-color: var(--syn-blue); }
@@ -471,7 +473,7 @@ body.panel-resizing, body.panel-resizing * { cursor: row-resize !important; user
 .syn-tabs { display: flex; gap: 2px; padding: 0 16px; border-bottom: 1px solid var(--syn-border); }
 .syn-tab { padding: 9px 14px; color: var(--syn-muted); cursor: pointer; font-size: 12.5px; border: 0; border-bottom: 2px solid transparent; background: transparent; font-family: inherit; }
 .syn-tab:hover { color: var(--syn-text); }
-.syn-tab.active { color: var(--syn-blue); border-bottom-color: var(--syn-blue); }
+.syn-tab.active { color: var(--accent-text); border-bottom-color: var(--syn-blue); }
 .syn-tab .cnt { background: var(--syn-panel-2); color: var(--syn-text-soft); border-radius: 9px; padding: 1px 7px; font-size: 11px; margin-left: 4px; }
 .syn-bottom-body { flex: 1; overflow: auto; padding: 12px 18px; }
 .syn-bottom-body .muted { color: var(--syn-muted); font-style: italic; }
@@ -522,7 +524,7 @@ body.panel-resizing, body.panel-resizing * { cursor: row-resize !important; user
 .tf-scope { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); color: var(--syn-text-soft); }
 .tf-source { font-size: var(--fs-xs); color: var(--syn-muted); font-variant-numeric: tabular-nums; }
 .tf-viewswitch { display: inline-flex; gap: var(--space-1); }
-.tf-viewswitch .syn-btn.is-on { border-color: var(--syn-blue); color: var(--syn-blue); }
+.tf-viewswitch .syn-btn.is-on { border-color: var(--syn-blue); color: var(--accent-text); }
 .tf-note, .tf-alert { margin: var(--space-2) var(--space-5) 0; padding: var(--space-2) var(--space-3); border-radius: var(--r-3); font-size: var(--fs-sm); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .tf-note { background: var(--syn-panel-2); color: var(--syn-text-soft); border: 1px solid var(--syn-border); }
 .tf-alert { background: var(--syn-danger-bg); color: var(--syn-danger-fg); border: 1px solid var(--syn-danger-border); }
@@ -546,16 +548,16 @@ body.panel-resizing, body.panel-resizing * { cursor: row-resize !important; user
 .tf-node.tf-has-problem { border-color: var(--syn-danger-border); }
 .tf-off { margin-left: auto; font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--syn-muted); border: 1px dashed var(--syn-faint); border-radius: 999px; padding: 0 var(--space-2); }
 .tf-arrow { display: inline-flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); color: var(--syn-muted); }
-.tf-edge { font-size: var(--fs-xs); color: var(--syn-green-fg); }
+.tf-edge { font-size: var(--fs-xs); color: var(--ok-text); }
 .tf-back { margin: var(--space-4) 0 0; display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--fs-sm); color: var(--syn-text-soft); border-top: 1px dashed var(--syn-border-2); padding-top: var(--space-3); }
 .tf-back strong { color: var(--syn-danger-fg); font-weight: var(--fw-semibold); }
 .tf-tablewrap { overflow-x: auto; }
 .tf-table caption { text-align: left; font-size: var(--fs-sm); color: var(--syn-muted); padding: var(--space-1) 0 var(--space-2); }
 .tf-table th[scope="row"] { font-weight: var(--fw-semibold); text-align: left; }
-.tf-rowbtn { background: transparent; border: 0; padding: 0; font: inherit; color: var(--syn-blue); cursor: pointer; text-decoration: underline; }
+.tf-rowbtn { background: transparent; border: 0; padding: 0; font: inherit; color: var(--accent-text); cursor: pointer; text-decoration: underline; }
 .tf-rowbtn:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--r-1); }
 .tf-livelist { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); margin: var(--space-3) 0 0; }
-.tf-livechip { border: 1px solid var(--syn-blue); color: var(--syn-blue); border-radius: 999px; padding: 0 var(--space-2); font-variant-numeric: tabular-nums; }
+.tf-livechip { border: 1px solid var(--syn-blue); color: var(--accent-text); border-radius: 999px; padding: 0 var(--space-2); font-variant-numeric: tabular-nums; }
 .tf-history { margin-top: var(--space-5); }
 .tf-history h3 { margin: 0 0 var(--space-2); font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--syn-text-strong); }
 .tf-versions { list-style: none; margin: 0; padding: 0; }

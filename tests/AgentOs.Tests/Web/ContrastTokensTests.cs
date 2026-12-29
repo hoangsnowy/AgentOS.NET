@@ -17,6 +17,7 @@ public sealed partial class ContrastTokensTests
 {
     private const double Minimum = 4.5;
     private static readonly string Desktop = Path.Join("src", "AgentOs.Web", "wwwroot", "app.css");
+    private static readonly string Workflow = Path.Join("src", "AgentOs.Web", "wwwroot", "orchestration.css");
     private static readonly string Keycloak = Path.Join("infra", "keycloak", "themes", "agentos", "login", "resources", "css", "agentos.css");
 
     [GeneratedRegex("""(?<selector>[^{}]+)\{(?<body>[^{}]*)\}""")]
@@ -28,7 +29,7 @@ public sealed partial class ContrastTokensTests
     [GeneratedRegex("""/\*.*?\*/""", RegexOptions.Singleline)]
     private static partial Regex Comment();
 
-    [GeneratedRegex("""background(-color)?:\s*var\(--(accent|accent-hover|err|state-danger)\)""")]
+    [GeneratedRegex("""background(-color)?:\s*var\(--(accent|accent-hover|err|state-danger|syn-blue)\)""")]
     private static partial Regex PlainFill();
 
     [GeneratedRegex("""(?<![-a-z])color:\s*(#fff(fff)?\b|white|var\(--txt-on-accent\))""")]
@@ -68,7 +69,7 @@ public sealed partial class ContrastTokensTests
     [Fact]
     public void Stylesheets_NeverPutWhiteTextOnAPlainHue()
     {
-        var offenders = new[] { Desktop, Keycloak }
+        var offenders = new[] { Desktop, Workflow, Keycloak }
             .SelectMany(file => Rules(file)
                 .Where(r => PlainFill().IsMatch(r.Body) && WhiteText().IsMatch(r.Body))
                 .Select(r => $"{Path.GetFileName(file)}: {r.Selector}"))
