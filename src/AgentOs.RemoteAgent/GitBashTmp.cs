@@ -190,8 +190,9 @@ internal sealed class GitBashTmp : IDisposable
 
     private void Release()
     {
-        if (_holder is not { } holder) { return; }
+        using var holder = _holder;
         _holder = null;
+        if (holder is null) { return; }
         try
         {
             holder.StandardInput.Close();
@@ -200,10 +201,6 @@ internal sealed class GitBashTmp : IDisposable
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
         {
             _ = ex; // it is gone already
-        }
-        finally
-        {
-            holder.Dispose();
         }
     }
 }
