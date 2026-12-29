@@ -131,7 +131,25 @@ internal sealed class GuardContext
     public bool PowerShell { get; set; }
 
     /// <summary>The text of the command being checked, with those it runs.</summary>
-    public string CommandText { get; set; } = string.Empty;
+    public string CommandText
+    {
+        get => _commandText;
+        set
+        {
+            _commandText = value;
+            _maySet.Clear();
+        }
+    }
+
+    private string _commandText = string.Empty;
+    private readonly Dictionary<string, bool> _maySet = new(StringComparer.Ordinal);
+
+    // Asked once for each variable: a long command may use one a thousand times.
+    private bool MaySet(string name)
+    {
+        if (!_maySet.TryGetValue(name, out var may)) { _maySet[name] = may = ScopedWriteGuard.MaySet(CommandText, name, PowerShell); }
+        return may;
+    }
 
     /// <summary>The value of a variable (<c>TMPDIR</c>, PowerShell's <c>env:TMPDIR</c>) the guard can vouch for; null for any other,
     /// and for one the command may have set itself.</summary>
@@ -152,7 +170,7 @@ internal sealed class GuardContext
         };
         // The shell's own in PowerShell too: $PWD and $HOME.
         var environmentNeeded = PowerShell && key is not ("PWD" or "HOME");
-        return value is null || environment != environmentNeeded || ScopedWriteGuard.MaySet(CommandText, key, PowerShell) ? null : value;
+        return value is null || environment != environmentNeeded || MaySet(key) ? null : value;
     }
 }
 
@@ -247,8 +265,12 @@ internal static partial class ScopedWriteGuard
 
     private static readonly HashSet<string> NullTargets = new(StringComparer.OrdinalIgnoreCase)
     {
-        "/dev/null", "nul", "$null", "/dev/stdout", "/dev/stderr", "con",
+        "/dev/null", "nul", "/dev/stdout", "/dev/stderr", "con",
     };
+
+    // (Bash's $null is a variable like any other.)
+    private static bool IsNullDevice(string target, GuardContext ctx) =>
+        NullTargets.Contains(target) || (ctx.PowerShell && target.Equals("$null", StringComparison.OrdinalIgnoreCase));
 
     private static readonly string[] ProgramExtensions = [".exe", ".cmd", ".bat", ".ps1"];
 
@@ -571,7 +593,7 @@ internal static partial class ScopedWriteGuard
 
         foreach (var target in simple.Redirects)
         {
-            if (target.Text.Length == 0 || NullTargets.Contains(target.Text)) { continue; }
+            if (target.Text.Length == 0 || IsNullDevice(target.Text, ctx)) { continue; }
             if (Expand(target, cwd, ctx) is not { } text) { return $"the redirection target '{target.Text}' is computed, so it can't be checked."; }
             if (cwd is null || Resolve(text, cwd) is not { } full) { return $"the redirection to '{target.Text}' can't be resolved."; }
             // (Claude Code itself lets a redirection go to the run folder only, not to its temp folder.)
@@ -638,9 +660,13 @@ internal static partial class ScopedWriteGuard
             "curl" or "wget" => CheckDownload(program, args, cwd, ctx),
             "sed" => CheckSed(args, cwd, ctx),
             "cmd" => CheckCmd(args, simple, cwd, ctx, depth),
+            "eval" => CheckEval(args, cwd, ctx, depth),
+            "corepack" => CheckCorepack(args, cwd, ctx, powerShell, depth),
             "." or "source" => args.Count > 0 ? CheckScript(program, args[0], cwd, ctx) : null,
             "iex" or "invoke-expression" => CheckIex(args, cwd, ctx, depth),
             "start-process" or "saps" or "start" when powerShell => CheckStartProcess(args, cwd, ctx, powerShell, depth),
+            // (Otherwise bun runs scripts: an interpreter, below.)
+            "bun" when GlobalOption(args) is { } global && args.Exists(a => BunInstalls.Contains(a.Text)) => $"'bun … {global}' installs outside the run folder.",
             _ when PackageManagers.Contains(program) => CheckPackageManager(program, args, simple, cwd, ctx, powerShell, depth),
             _ when Interpreters.Contains(program) => CheckInterpreter(program, args, simple, cwd, ctx),
             _ when Shells.Contains(program) => CheckShell(program, args, simple, cwd, ctx, depth),
@@ -657,7 +683,7 @@ internal static partial class ScopedWriteGuard
     private static readonly HashSet<string> GuardedTools = new(StringComparer.OrdinalIgnoreCase)
     {
         "git", "gh", "xargs", "find", "dotnet", "cargo", "msbuild", "curl", "wget", "cmd", ".", "source", "iex", "invoke-expression",
-        "start-process", "saps", "sed",
+        "start-process", "saps", "sed", "corepack", "eval",
     };
 
     // Leading assignments (FOO=1), wrappers (env, sudo, nohup, timeout 10…) and shell keywords (then, do, {).
@@ -922,19 +948,24 @@ internal static partial class ScopedWriteGuard
 
     private static string? CheckCmd(List<ShellWords.Word> args, ShellWords.Simple simple, string cwd, GuardContext ctx, int depth)
     {
-        var at = args.FindIndex(a => a.Text.Equals("/c", StringComparison.OrdinalIgnoreCase) || a.Text.Equals("/k", StringComparison.OrdinalIgnoreCase));
+        // (//c: how Git Bash is told to leave /c alone.)
+        var at = args.FindIndex(a => a.Text.TrimStart('/').ToLowerInvariant() is "c" or "k" && a.Text.StartsWith('/'));
         if (at < 0) { return simple.PipedIn || simple.StdinText || simple.Inputs.Count > 0 ? "'cmd' reads commands from its input, which can't be checked." : null; }
         var rest = args.Skip(at + 1).ToList();
-        if (rest.Exists(w => w.Dynamic || w.Text.Contains('%', StringComparison.Ordinal))) { return "'cmd /c' runs a computed command."; }
-        // cmd reads backslashes literally: tokenise the rest like PowerShell does.
-        return CheckCommand(string.Join(' ', rest.Select(w => Quote(w.Text))), cwd, ctx, powerShell: true, depth + 1);
+        if (rest.Exists(w => w.Dynamic || w.Braces || w.Text.Contains('%', StringComparison.Ordinal))) { return "'cmd /c' runs a computed command."; }
+        // cmd reads backslashes literally: tokenise the rest like PowerShell does. One word is a whole command (`cmd /c "mkdir a b"`).
+        return CheckCommand(rest.Count == 1 ? rest[0].Text : string.Join(' ', rest.Select(w => Quote(w.Text))), cwd, ctx, powerShell: true, depth + 1);
     }
+
+    private static string? CheckEval(List<ShellWords.Word> args, string cwd, GuardContext ctx, int depth) =>
+        args.Exists(w => w.Dynamic || w.Braces) ? "'eval' runs a computed command."
+            : CheckCommand(string.Join(' ', args.Select(w => w.Text)), cwd, ctx, powerShell: false, depth + 1);
 
     private static string? CheckIex(List<ShellWords.Word> args, string cwd, GuardContext ctx, int depth)
     {
         var rest = args.Where(a => !a.Text.Equals("-command", StringComparison.OrdinalIgnoreCase)).ToList();
         if (rest.Count == 0) { return "Invoke-Expression runs code from its input, which can't be checked."; }
-        if (rest.Exists(w => w.Dynamic)) { return "Invoke-Expression runs a computed command."; }
+        if (rest.Exists(w => w.Dynamic || w.Braces)) { return "Invoke-Expression runs a computed command."; }
         return CheckCommand(string.Join(' ', rest.Select(w => w.Text)), cwd, ctx, powerShell: true, depth + 1);
     }
 
@@ -1002,10 +1033,12 @@ internal static partial class ScopedWriteGuard
 
     private static readonly HashSet<string> CallOptions = new(StringComparer.Ordinal) { "-c", "--call" };
 
+    private static readonly HashSet<string> BunInstalls = new(StringComparer.Ordinal) { "add", "a", "install", "i", "remove", "rm", "update", "link", "unlink" };
+
     private static readonly HashSet<string> PmInstallsNothing = new(StringComparer.Ordinal)
     {
-        "run", "run-script", "test", "t", "start", "stop", "restart", "exec", "x", "dlx", "ls", "list", "ll", "la", "outdated",
-        "root", "bin", "prefix", "view", "info", "show", "why", "explain",
+        "run", "run-script", "test", "t", "start", "stop", "restart", "ls", "list", "ll", "la", "outdated", "root", "bin", "prefix",
+        "view", "info", "show", "why", "explain",
     };
 
     private static string? CheckPackageManager(string program, List<ShellWords.Word> args, ShellWords.Simple simple, string cwd,
@@ -1014,11 +1047,9 @@ internal static partial class ScopedWriteGuard
         if (CheckPaths(program, OptionValues(args, PmPathOptions), cwd, ctx, record: false) is { } path) { return path; }
         var positional = Positionals(args, PmValueOptions);
         var first = positional.FirstOrDefault()?.Text;
-        // After "--", and with a command that installs nothing, -g is the script's own (`playwright test -g "name"`).
-        if (args.TakeWhile(a => a.Text != "--").FirstOrDefault(a => a.Text is "-g" or "--global" or "--location=global") is { } global
-            && program is not ("npx" or "pnpx" or "bunx") && !PmInstallsNothing.Contains(first ?? string.Empty))
+        if (GlobalOption(args) is { } global && !InstallsNothing(program, args))
         {
-            return $"'{program} … {global.Text}' installs outside the run folder.";
+            return $"'{program} … {global}' installs outside the run folder.";
         }
         if (program == "yarn" && first == "global") { return "'yarn global' installs outside the run folder."; }
         if (first == "pkg" && positional.Skip(1).FirstOrDefault()?.Text == "set" && positional.Skip(2).Any(p => p.Text.StartsWith("scripts.", StringComparison.Ordinal)))
@@ -1050,7 +1081,58 @@ internal static partial class ScopedWriteGuard
         }
         if (i < rest.Count && rest[i].Text == "--") { i++; }
         command.AddRange(rest.Skip(i));
+        // `npx npm@11 …` runs npm, and `npx @playwright/test …` a package, not a file of the repository.
+        if (command.Count > 0) { command[0] = command[0] with { Text = ProgramOf(command[0].Text) }; }
         return CheckSynthesized(command, cwd, ctx, powerShell, depth);
+    }
+
+    // The option that makes an install global: -g (also among others: -gf), --global, --global=true, --location=global,
+    // --location global. What follows "--" belongs to the script that is run.
+    private static string? GlobalOption(List<ShellWords.Word> args)
+    {
+        var own = args.TakeWhile(a => a.Text != "--").Select(a => a.Text).ToList();
+        for (var i = 0; i < own.Count; i++)
+        {
+            var word = own[i];
+            if (word is "--global" or "--location=global" || word.StartsWith("--global=", StringComparison.Ordinal) || ShortOptionsWithG().IsMatch(word)) { return word; }
+            if (word == "--location" && i + 1 < own.Count && own[i + 1] == "global") { return "--location global"; }
+        }
+        return null;
+    }
+
+    // Where -g installs nothing: with a command that only runs or lists something, and after the program that npx or exec runs, which
+    // is checked as a command of its own (`npx playwright test -g "name"`). Only when that command comes first: in
+    // `npm --loglevel info install -g x` the word "info" is an option's value.
+    private static bool InstallsNothing(string program, List<ShellWords.Word> args)
+    {
+        var i = 0;
+        if (program is not ("npx" or "pnpx" or "bunx"))
+        {
+            if (args.Count > 0 && PmInstallsNothing.Contains(args[0].Text)) { return true; }
+            if (args.Count == 0 || args[0].Text is not ("exec" or "x" or "dlx")) { return false; }
+            i = 1;
+        }
+        while (i < args.Count && args[i].Text is "-y" or "--yes" or "--no" or "--no-install" or "-q" or "--quiet" or "--silent") { i++; }
+        return i < args.Count && !args[i].Text.StartsWith('-');
+    }
+
+    // The program a package brings: npm@11 → npm, @scope/tool@1.2 → tool. A path stays.
+    private static string ProgramOf(string package)
+    {
+        var scoped = package.StartsWith('@');
+        var slash = package.IndexOf('/', StringComparison.Ordinal);
+        if (scoped != (slash > 0)) { return package; }
+        var name = scoped ? package[(slash + 1)..] : package;
+        var version = name.IndexOf('@', StringComparison.Ordinal);
+        return version > 0 ? name[..version] : name;
+    }
+
+    // `corepack pnpm@9 add -g x` runs that package manager.
+    private static string? CheckCorepack(List<ShellWords.Word> args, string cwd, GuardContext ctx, bool powerShell, int depth)
+    {
+        var at = args.FindIndex(a => !a.Text.StartsWith('-'));
+        if (at < 0 || !PackageManagers.Contains(ProgramOf(args[at].Text))) { return null; }
+        return CheckSynthesized([args[at] with { Text = ProgramOf(args[at].Text) }, .. args.Skip(at + 1)], cwd, ctx, powerShell, depth);
     }
 
     private static readonly HashSet<string> CargoOutputOptions = new(StringComparer.Ordinal)
@@ -1158,7 +1240,7 @@ internal static partial class ScopedWriteGuard
     {
         var files = program == "curl" ? OptionValues(args, CurlOutputs, "oDc") : OptionValues(args, WgetOutputs, "OPoa");
         // `curl -o /dev/null -w '%{http_code}'`: a server being waited for, nothing is written.
-        return CheckPaths(program, files.Where(f => !NullTargets.Contains(f.Text)), cwd, ctx, record: true);
+        return CheckPaths(program, files.Where(f => !IsNullDevice(f.Text, ctx)), cwd, ctx, record: true);
     }
 
     // `sed -i` / `--in-place` rewrites its file operands (the first operand is the script unless -e / -f gave one). GNU
@@ -1290,7 +1372,7 @@ internal static partial class ScopedWriteGuard
             if (flag is "-c" or "-cmd" || (flag.Length >= 4 && "-command".StartsWith(flag, StringComparison.Ordinal)))
             {
                 var rest = args.Skip(i + 1).ToList();
-                if (rest.Exists(w => w.Dynamic)) { return "'pwsh -Command' runs a computed command."; }
+                if (rest.Exists(w => w.Dynamic || w.Braces)) { return "'pwsh -Command' runs a computed command."; }
                 return CheckCommand(string.Join(' ', rest.Select(w => w.Text)), cwd, ctx, powerShell: true, depth + 1);
             }
             if (flag is "-e" or "-ec" || (flag.Length >= 3 && "-encodedcommand".StartsWith(flag, StringComparison.Ordinal)))
@@ -1454,17 +1536,20 @@ internal static partial class ScopedWriteGuard
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(name);
-        var comparison = powerShell ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        for (var at = command.IndexOf(name, comparison); at >= 0; at = command.IndexOf(name, at + name.Length, comparison))
+        static bool Letter(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+        for (var at = command.IndexOf(name, StringComparison.OrdinalIgnoreCase); at >= 0; at = command.IndexOf(name, at + name.Length, StringComparison.OrdinalIgnoreCase))
         {
-            static bool Letter(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
             var end = at + name.Length;
             if ((at > 0 && Letter(command[at - 1])) || (end < command.Length && Letter(command[end]))) { continue; } // part of a longer name
             var before = command.AsSpan(0, at);
-            if (before.EndsWith("env:", StringComparison.OrdinalIgnoreCase)) { before = before[..^4]; }
+            // The environment's, as PowerShell names it: it goes on to the programs it starts, a nested Bash too.
+            var environment = before.EndsWith("env:", StringComparison.OrdinalIgnoreCase);
+            if (environment) { before = before[..^4]; }
+            // Bash tells tmpdir from TMPDIR.
+            if (!environment && !powerShell && !command.AsSpan(at, name.Length).SequenceEqual(name)) { continue; }
             if (before.EndsWith("{")) { before = before[..^1]; }
             if (!before.EndsWith("$")) { return true; }
-            if (powerShell && PowerShellAssignment().IsMatch(command[end..])) { return true; }
+            if ((environment || powerShell) && PowerShellAssignment().IsMatch(command.AsSpan(end))) { return true; }
         }
         return false;
     }
@@ -1519,6 +1604,9 @@ internal static partial class ScopedWriteGuard
     // A file tool's path that starts with a variable of the run: $TMPDIR/x, ${TMPDIR}/x, $env:TEMP\x, %TEMP%\x.
     [GeneratedRegex(@"^(\$\{?(env:)?(TEMP|TMP|TMPDIR|AGENTOS_RUN_TMP|AGENTOS_RUN_DIR|PWD|HOME|USERPROFILE)\}?|%(TEMP|TMP|TMPDIR|USERPROFILE)%)([\\/]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
     private static partial Regex LeadingVariable();
+
+    [GeneratedRegex(@"^-[A-Za-z]*g[A-Za-z]*$", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex ShortOptionsWithG();
 
     // What follows a variable that is assigned to: "= x", "+= x", "}= x" — not "==".
     [GeneratedRegex(@"^\}?\s*(\?\?|[-+*/%])?=(?!=)", RegexOptions.CultureInvariant, 1000)]

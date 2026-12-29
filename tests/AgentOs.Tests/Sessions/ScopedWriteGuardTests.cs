@@ -204,6 +204,8 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("read TMPDIR < where.txt; touch $TMPDIR/x")]
     [InlineData("for TEMP in /etc /var; do touch $TEMP/x; done")]
     [InlineData("AGENTOS_RUN_TMP=/etc; bash -c 'touch $AGENTOS_RUN_TMP/x'")]
+    [InlineData("null=/etc/x; echo hi > $null")]               // $null is PowerShell's
+    [InlineData("null=/etc/x; curl -o $null http://localhost:5000")]
     public void CheckCommand_VariableTheCommandSets_IsBlocked(string command) => Bash(command).ShouldNotBeNull(command);
 
     [Theory]
@@ -212,6 +214,8 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("Set-Item env:TMPDIR 'C:\\Users\\x'; New-Item $env:TMPDIR/out")]
     [InlineData("[Environment]::SetEnvironmentVariable('TMPDIR', 'C:\\x'); New-Item $env:TMPDIR/out")]
     [InlineData("$PWD = 'C:\\Users\\x'; New-Item $PWD/out")]
+    [InlineData("$env:TMPDIR='/etc'; bash -c 'touch $TMPDIR/x'")]
+    [InlineData("$env:tmpdir='/etc'; bash -c 'touch $TMPDIR/x'")]
     public void CheckCommand_PowerShellVariableTheCommandSets_IsBlocked(string command) => Ps(command).ShouldNotBeNull(command);
 
     [Theory]
@@ -232,6 +236,12 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("touch ~root/x")]
     [InlineData("cp a.txt ~ADMIN/a.txt")]
     [InlineData("cmd /c \"copy a.txt %USERPROFILE%\\a.txt\"")]
+    [InlineData("cmd /c mkdir {a,../../x}")]
+    [InlineData("cmd /c \"mkdir ../../x\"")]
+    [InlineData("cmd //c mkdir ../../x")]
+    [InlineData("pwsh -Command mkdir {a,/tmp/x}")]
+    [InlineData("eval \"touch ../../x\"")]
+    [InlineData("eval \"$CMD\"")]
     public void CheckCommand_WordsTheShellExpands_AreBlocked(string command) => Bash(command).ShouldNotBeNull(command);
 
     [Theory]
@@ -241,6 +251,18 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("git log --format={%h,%s} | head; touch x")]
     [InlineData("{ mkdir a; touch a/b; }")]
     public void CheckCommand_BracesThatStandForThemselves_AreAllowed(string command) => Bash(command).ShouldBeNull(command);
+
+    // The hook has half a minute; after that Claude Code runs the call unchecked.
+    [Fact]
+    public void CheckCommand_AVariableUsedAThousandTimes_IsCheckedQuickly()
+    {
+        var command = "New-Item " + string.Join(", ", Enumerable.Range(0, 4_000).Select(i => $"$env:TMPDIR/some/longer/folder/{i}.txt"));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        Ps(command).ShouldBeNull();
+
+        watch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(5));
+    }
 
     // A file tool takes "$TMPDIR/x" for a folder of that name in the checkout.
     [Theory]
@@ -265,6 +287,10 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("npm --prefix web run e2e:screens -- --workers=1 -g \"four levels deep\"")]
     [InlineData("npm run e2e -g x")]
     [InlineData("npx playwright test -g \"board\"")]
+    [InlineData("npx --yes playwright test -g board")]
+    [InlineData("npm exec playwright test -g board")]
+    [InlineData("npx @playwright/test@1.66.1 test -g board")]
+    [InlineData("npm install && npm run build -- --config=x.ts")]
     [InlineData("npm ls -g")]
     [InlineData("dotnet tool list -g")]
     public void CheckCommand_NothingIsWrittenOutside_IsAllowed(string command) => Bash(command).ShouldBeNull(command);
@@ -272,6 +298,26 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [Theory]
     [InlineData("npm -g i http-server")]
     [InlineData("npm uninstall --global x")]
+    [InlineData("npm --loglevel info install -g x")]           // "info" is the option's value, not the command
+    [InlineData("npm --audit-level info i -g x")]
+    [InlineData("pnpm --loglevel info add -g x")]
+    [InlineData("npm i --location global x")]
+    [InlineData("npm i -gf x")]
+    [InlineData("npm i --global=true x")]
+    [InlineData("npm exec npm@11 install -g x")]               // a package manager, whatever runs it
+    [InlineData("npm x -y pnpm@9 add -g x")]
+    [InlineData("npm exec -- npm i -g x")]
+    [InlineData("pnpm dlx npm@latest i -g x")]
+    [InlineData("yarn dlx npm i -g x")]
+    [InlineData("npx npm@11 i -g x")]
+    [InlineData("npx @evil/npm@1 i -g x")]
+    [InlineData("npx ./new-file.js")]                          // a path stays a path: a new file of the run
+    [InlineData("npx --loglevel info npm i -g x")]
+    [InlineData("npx -p npm@11 npm i -g x")]
+    [InlineData("pnpm dlx corepack npm i -g x")]
+    [InlineData("corepack pnpm@9 add -g x")]
+    [InlineData("npm exec bun add -g x")]
+    [InlineData("npx -g x")]
     [InlineData("npm config set registry http://localhost:4873 -g")]
     [InlineData("dotnet tool update dotnet-ef --global")]
     [InlineData("rm /dev/null")]
