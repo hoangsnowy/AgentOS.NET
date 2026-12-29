@@ -32,12 +32,10 @@ internal sealed class OffBoardDependencies(TimeProvider clock)
         ArgumentNullException.ThrowIfNull(onBoard);
         ArgumentNullException.ThrowIfNull(isDone);
         if (dependsOn.All(onBoard.Contains)) { return dependsOn; }
-        var waits = new List<int>(dependsOn.Count);
-        foreach (var number in dependsOn)
-        {
-            if (onBoard.Contains(number) || !await DoneAsync((boardId, repo, number), isDone, ct).ConfigureAwait(false)) { waits.Add(number); }
-        }
-        return waits;
+        // One at a time, in the ticket's order: a source is a rate-limited web API.
+        return await dependsOn.ToAsyncEnumerable()
+            .Where(async (number, token) => onBoard.Contains(number) || !await DoneAsync((boardId, repo, number), isDone, token).ConfigureAwait(false))
+            .ToListAsync(ct).ConfigureAwait(false);
     }
 
     private async Task<bool> DoneAsync((Guid Board, string Repo, int Number) key, Func<int, CancellationToken, Task<bool?>> isDone, CancellationToken ct)

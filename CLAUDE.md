@@ -226,7 +226,8 @@ The owner's standing instructions. They apply to every change; the execution pla
     a declared `IReadOnlyList<(string? Path, …)> x = [.. …]`, a loop into a typed array, or assert tuple parts apart.
   - `cs/empty-catch-block`: no Roslyn twin — `EmptyCatchGuardTests` scans `src/` + `tests/`. A test step that may
     fail returns its outcome (`TestFiles.TryIo(() => …)`) and asserts or `_ =`-ignores it.
-  - `cs/missed-where` with an `await` in the `if`: restructure (e.g. do the work under one lock), don't wrap the await.
+  - `cs/linq/missed-where` with an `await` in the `if`: `ToAsyncEnumerable().Where(async (x, ct) => …)`, or do the work under one
+    lock. No Roslyn twin — `MissedWhereGuardTests` scans `src/` + `tests/` for a `foreach` whose whole body is one `if`.
   - `cs/complex-condition`: >3 alternating `&&`/`||` in one expression → name a sub-condition (a small static helper).
   - `cs/constant-condition`: a null check another branch already implies (`x is null ? null : …` then
     `… && x is not null`) → nest the work under one `is { } x` pattern instead of re-checking.
