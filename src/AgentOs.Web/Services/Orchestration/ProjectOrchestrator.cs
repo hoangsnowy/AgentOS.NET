@@ -139,6 +139,8 @@ public sealed partial class ProjectOrchestrator(
     private readonly PlanLimitPause _planPause = new();
     // Ticket bodies (for dependencies) change rarely; read each at most every 10 minutes.
     private readonly ConcurrentDictionary<(Guid, int), (DateTimeOffset At, IReadOnlyList<int> Deps)> _deps = new();
+    // Dependencies that aren't on the board (a pull request, an issue outside the project): asked at their source.
+    private readonly OffBoardDependencies _offBoard = new(TimeProvider.System);
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
     // Tasks held at the plan gate (asked, not approved) per board, this pass: no automatic retry may start them.
     private readonly ConcurrentDictionary<Guid, IReadOnlySet<Guid>> _planHeld = new();
@@ -299,10 +301,11 @@ public sealed partial class ProjectOrchestrator(
             var resolver = sp.GetRequiredService<ISourceProviderResolver>();
             resolver.TryResolve(board.Kind, out var provider);
             var planTickets = new List<PlanTicket>();
+            var onBoard = tickets.Select(t => t.Number!.Value).ToHashSet();
             foreach (var t in tickets)
             {
                 var live = liveIssues.Contains((t.Number, t.RepoOwner, t.RepoName));
-                var deps = NeedsDependencies(t, live) ? await DependenciesAsync(provider, board, tenant, pat, t, ct).ConfigureAwait(false) : [];
+                var deps = NeedsDependencies(t, live) ? await DependenciesAsync(provider, board, tenant, pat, t, onBoard, ct).ConfigureAwait(false) : [];
                 planTickets.Add(PlanTicketOf(t, live, deps));
             }
 
@@ -543,7 +546,18 @@ public sealed partial class ProjectOrchestrator(
     internal static bool CutShortByPlanLimit(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
         PlanLimitDetector.IsPlanLimit(session.Error) || repos[session.Id].Any(r => r.Status == "Failed" && PlanLimitDetector.IsPlanLimit(r.Error));
 
-    private async Task<IReadOnlyList<int>> DependenciesAsync(ISourceProvider? provider, WorkspaceEntity board, string tenant, string pat, BoardTicket t, CancellationToken ct)
+    // What the ticket still waits for: the numbers its description names, without the ones done off the board.
+    private async Task<IReadOnlyList<int>> DependenciesAsync(ISourceProvider? provider, WorkspaceEntity board, string tenant, string pat, BoardTicket t,
+        IReadOnlySet<int> onBoard, CancellationToken ct)
+    {
+        var named = await NamedDependenciesAsync(provider, board, tenant, pat, t, ct).ConfigureAwait(false);
+        if (provider is null || named.Count == 0) { return named; }
+        var repo = BoardTaskService.RepoDescriptor(board, tenant, t.RepoOwner!, t.RepoName!, "main", pat);
+        return await _offBoard.WaitsForAsync(board.Id, $"{t.RepoOwner}/{t.RepoName}", named, onBoard,
+            (number, token) => provider.IsTicketDoneAsync(repo, number, token), ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<int>> NamedDependenciesAsync(ISourceProvider? provider, WorkspaceEntity board, string tenant, string pat, BoardTicket t, CancellationToken ct)
     {
         if (t.Number is not { } number) { return []; }
         var key = (board.Id, number);

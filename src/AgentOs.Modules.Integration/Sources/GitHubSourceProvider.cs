@@ -223,6 +223,24 @@ public sealed class GitHubSourceProvider : ISourceProvider
         }
     }
 
+    public async Task<bool?> IsTicketDoneAsync(WorkspaceDescriptor repo, int number, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repo);
+        if (number <= 0) { return null; }
+        try
+        {
+            return IsDone(await CreateClient(repo.AccessToken, repo.Host).Issue.Get(repo.Owner, repo.Repo, number).ConfigureAwait(false));
+        }
+        catch (NotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A closed issue, or a merged pull request (the Issues API serves both; closed unmerged isn't done).</summary>
+    internal static bool IsDone(Issue issue) =>
+        issue.State.Value == ItemState.Closed && (issue.PullRequest is null || issue.PullRequest.Merged);
+
     /// <summary>The note when GitHub wouldn't give the comments (the body still came through REST).</summary>
     internal const string CommentsUnreadableNote =
         "The ticket's comments couldn't be read from GitHub — the agents work from its description only this time.";

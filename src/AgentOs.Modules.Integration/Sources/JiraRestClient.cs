@@ -163,9 +163,7 @@ internal sealed class JiraRestClient
                 var fields = issue.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
                 var status = fields.ValueKind == JsonValueKind.Object && fields.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.Object ? s : default;
                 var statusName = status.ValueKind == JsonValueKind.Object ? Str(status, "name") : null;
-                var category = status.ValueKind == JsonValueKind.Object && status.TryGetProperty("statusCategory", out var sc) ? Str(sc, "key") : null;
-                var done = string.Equals(category, "done", StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrWhiteSpace(binding.DoneState) && string.Equals(statusName, binding.DoneState.Trim(), StringComparison.OrdinalIgnoreCase));
+                var done = IsDone(status, binding);
                 var labels = fields.ValueKind == JsonValueKind.Object && fields.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Array
                     ? l.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
                     : [];
@@ -196,6 +194,28 @@ internal sealed class JiraRestClient
         var last = root.TryGetProperty("isLast", out var il) && il.ValueKind == JsonValueKind.True;
         var next = last ? null : Str(root, "nextPageToken");
         return (list, next);
+    }
+
+    // Done: Jira's own "done" category (whatever the workflow calls the state), or the binding's done state.
+    private static bool IsDone(JsonElement status, TrackerBinding binding)
+    {
+        if (status.ValueKind != JsonValueKind.Object) { return false; }
+        var category = status.TryGetProperty("statusCategory", out var sc) && sc.ValueKind == JsonValueKind.Object ? Str(sc, "key") : null;
+        return string.Equals(category, "done", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(binding.DoneState) && string.Equals(Str(status, "name"), binding.DoneState.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Whether the issue is done; null when it doesn't exist (or the account can't see it).</summary>
+    public async Task<bool?> IsDoneAsync(TrackerBinding binding, string token, int number, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"{Base(binding)}/rest/api/3/issue/{Key(binding, number)}?fields=status", binding, token, null, ct)
+            .ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) { return null; }
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        return doc.RootElement.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object && f.TryGetProperty("status", out var status)
+            ? IsDone(status, binding)
+            : null;
     }
 
     /// <summary>The issue's description and newest comments, authors mapped to roles.</summary>

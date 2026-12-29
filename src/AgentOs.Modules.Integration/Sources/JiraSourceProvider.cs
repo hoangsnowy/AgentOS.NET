@@ -82,6 +82,14 @@ public sealed class JiraSourceProvider : ISourceProvider
             : Client().ReadTicketAsync(Binding(repo.Tracker), repo.TenantId, repo.AccessToken, number, maxComments, cancellationToken);
     }
 
+    public Task<bool?> IsTicketDoneAsync(WorkspaceDescriptor repo, int number, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repo);
+        return number <= 0
+            ? Task.FromResult<bool?>(null)
+            : Client().IsDoneAsync(Binding(repo.Tracker), repo.AccessToken, number, cancellationToken);
+    }
+
     // ── Ticket writes ────────────────────────────────────────────────────────────────────────────
 
     public async Task<bool> CommentOnTicketAsync(WorkspaceDescriptor repo, int number, string body, CancellationToken cancellationToken = default)

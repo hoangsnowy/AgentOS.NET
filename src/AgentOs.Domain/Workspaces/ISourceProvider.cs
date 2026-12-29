@@ -69,6 +69,15 @@ public interface ISourceProvider
         TicketContent.BodyOnly(await ReadTicketBodyAsync(repo, number, cancellationToken).ConfigureAwait(false),
             maxComments > 0 ? "This source doesn't provide a ticket's comments — the agents work from its description only." : null);
 
+    /// <summary>
+    /// Whether ticket <paramref name="number"/> is done, asked for a dependency that isn't on the board: a ticket the
+    /// board's filter hides, or — on GitHub, where both share one numbering — a pull request ("Depends on #130"). A pull
+    /// request is done once it is merged; closed without merging it isn't. Null when it doesn't exist or the backend
+    /// can't tell.
+    /// </summary>
+    Task<bool?> IsTicketDoneAsync(WorkspaceDescriptor repo, int number, CancellationToken cancellationToken = default) =>
+        Task.FromResult<bool?>(null);
+
     // ── Ticket writes (E1.8) ─────────────────────────────────────────────────────────────────────
     // What a run tells its ticket: a comment (an Orchestrator question, a superseded note), a workflow move (started,
     // merged) and a link to the pull request. GitHub needs no move or link: "Closes #N" in the pull request does both.

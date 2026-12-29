@@ -201,6 +201,20 @@ internal sealed partial class AzureDevOpsBoardsClient
         return done;
     }
 
+    /// <summary>Whether the work item is done; null when it doesn't exist (or the token can't see it).</summary>
+    public async Task<bool?> IsDoneAsync(TrackerBinding binding, string pat, int id, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get,
+            $"{ProjectBase(binding)}/_apis/wit/workitems/{id.ToString(CultureInfo.InvariantCulture)}?fields=System.State&api-version={ApiVersion}",
+            pat, null, null, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) { return null; }
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        return doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object && Str(fields, "System.State") is { } state
+            ? DoneStates(binding).Contains(state)
+            : null;
+    }
+
     /// <summary>The work item's description (+ acceptance criteria) and its newest comments, authors mapped to roles.</summary>
     public async Task<TicketContent> ReadTicketAsync(TrackerBinding binding, string tenantId, string pat, int id, int maxComments, CancellationToken ct)
     {
