@@ -225,14 +225,14 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     private void Ticket(int number, bool open = true) => _tickets.Add(new BoardTicket($"i{number}", number, $"Ticket {number}", open ? "OPEN" : "CLOSED",
         BoardTicketKind.Issue, "o", "r", $"https://github.com/o/r/issues/{number}", [StandardLabels.AiReady], null, null));
 
-    private async Task<Guid> Task(int number, string status, string? error = null, int? pr = null, string? repoStatus = null, string member = Member, int daysAgo = 0, string brain = "Quick")
+    private async Task<Guid> Task(int number, string status, string? error = null, int? pr = null, string? repoStatus = null, string member = Member, int daysAgo = 0, string brain = "Quick", int fixRounds = 0)
     {
         _ = Orchestrator();
         var task = new RemoteSessionEntity
         {
             Id = Guid.NewGuid(), TenantId = Tenant, WorkspaceId = _board.Id, MemberUserId = member, Title = $"#{number}", Status = status, IssueNumber = number,
             RepoOwner = "o", RepoName = "r", RepoDefaultBranch = "main", TicketKind = "Issue", Brain = brain, RunOnMachine = true, TicketFlowVersion = 0,
-            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-daysAgo),
+            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-daysAgo), FixRounds = fixRounds,
         };
         await Tasks.AddForTenantAsync(task);
         await Tasks.AddRepoForTenantAsync(new SessionRepoEntity
@@ -380,6 +380,41 @@ public sealed class ComputerWaitTests : IAsyncDisposable
 
         _briefs.ShouldHaveSingleItem().Stuck.ShouldBeEmpty();
         (await Read(id)).Task.ShouldSatisfyAllConditions(t => t.Status.ShouldBe("Blocked"), t => t.FixRounds.ShouldBe(0));
+    }
+
+    // The computer goes between the last check and the run: the round is given back, so the board looks as before — the agent
+    // must be asked again all the same.
+    [Fact]
+    public async Task Pass_AFixThatFoundNoComputer_IsSentAgainOnceItIsBack()
+    {
+        _decidedBy = "Orchestrator agent";
+        Ticket(2);
+        var id = await Task(2, "Done", pr: 22);
+        PullRequest(22, PrChecksState.Failed);
+        var repo = (await Read(id)).Repo;
+        _agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new IssueWorkResult(false, [new RepoWorkOutcome(repo.Id, false, "o", "r", "", "", NoRunner)], null));
+
+        (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>();
+        for (var i = 0; i < 100 && (await Read(id)).Task is not { Status: "Done", FixRounds: 0 }; i++) { await System.Threading.Tasks.Task.Delay(50); }
+        await Pass();
+
+        (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>().IssueNumber.ShouldBe(2);
+    }
+
+    [Theory]
+    [MemberData(nameof(Deciders))]
+    public async Task Pass_AColleaguesTaskOutOfFixRounds_GoesToAPerson_EvenWhileTheyAreAway(string decidedBy)
+    {
+        _decidedBy = decidedBy;
+        Ticket(2);
+        var id = await Task(2, "Done", pr: 22, member: Colleague, fixRounds: AutopilotLimits.Default.MaxFixRounds);
+        PullRequest(22, PrChecksState.Failed);
+
+        (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.NeedsPerson>().IssueNumber.ShouldBe(2);
+
+        (await Read(id)).Task.Status.ShouldBe("Blocked");
+        (await Pass(Member)).ShouldBeEmpty();
     }
 
     // The Thorough engine runs on the servers: a restart cuts it short, a missing computer doesn't.

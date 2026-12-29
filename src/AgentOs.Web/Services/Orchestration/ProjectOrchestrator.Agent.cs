@@ -46,6 +46,8 @@ public sealed partial class ProjectOrchestrator
         // The agent answers on the board member's computer: without it, the rules decide.
         if (!AutopilotSettings.AgentDecides(decidedBy.Value) || !canTest || !canStart)
         {
+            // A move that ran into the missing computer left the board as it was: the agent is asked again once it is back.
+            if (!canStart) { _lastSignature.TryRemove(board.Id, out _); }
             return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart);
         }
 
@@ -53,8 +55,11 @@ public sealed partial class ProjectOrchestrator
         var running = planTasks.Count(t => t.Status == "Running");
         var testing = planTasks.Count(t => t.OpenChanges.Any(c => c.Testing == ChangeTesting.Testing));
         // Work a plan limit cut short is picked up by rule, first — it isn't a decision, and must not wait on one. So are the
-        // approval policy's moves (E1.5): asking an approver, and starting a task whose plan was approved.
-        var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval).ToList();
+        // approval policy's moves (E1.5): asking an approver, and starting a task whose plan was approved. And a task that is out
+        // of fix rounds while its computer is away: the agent can't retry it, so it goes to a person now.
+        var away = sessions.Where(s => !canCode(s)).Select(s => s.Id).ToHashSet();
+        var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval
+            || (a is AutopilotAction.NeedsPerson n && away.Contains(n.SessionId))).ToList();
         // A task an approval gate stopped (rejected, nobody can approve) or holds at its plan is never retried around it.
         var held = _planHeld.GetValueOrDefault(board.Id) ?? new HashSet<Guid>();
         var gated = candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => n.FromApproval).Select(n => n.SessionId).Concat(held).ToHashSet();
@@ -65,7 +70,7 @@ public sealed partial class ProjectOrchestrator
         var epics = await EpicsAsync(board, tenant, pat, tickets, sp, ct).ConfigureAwait(false);
         if (moves.Count == 0 && stuck.Count == 0 && epics.Count == 0) { return AutopilotPlanner.WithinCaps(resumes, running, testing, limits); }
 
-        var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count);
+        var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count(AutopilotPlanner.TakesSlot));
         // Ask only when something changed: the same picture gets the same answer (and costs the member's quota).
         var signature = Signature(moves.Select(m => m.Action.Why), stuck.Select(s => $"{s.IssueNumber}:{s.Situation}:{s.RetriesLeft}:{s.PersonAnswer}")
             .Concat(epics.Select(e => $"epic {e.IssueNumber}"))
@@ -172,7 +177,7 @@ public sealed partial class ProjectOrchestrator
             log.Add(tenant, board.Id, $"Asked you about #{task.IssueNumber}: {question.Question}");
         }
         var handled = retried.Concat(decision.Questions.Select(q => q.IssueNumber)).ToHashSet();
-        picked.AddRange(candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => !handled.Contains(n.IssueNumber)));
+        picked.AddRange(candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => !handled.Contains(n.IssueNumber) && !away.Contains(n.SessionId)));
         return picked;
     }
 

@@ -2588,7 +2588,7 @@ else if (_tab == Tab.Sessions)
     // The checks of each open pull request of this task that failed, with the tail of their logs, as the request.
     private async Task FixFailingChecks(RemoteSessionEntity s)
     {
-        if (!Demand(s.WorkspaceId, Permission.RunAgents, "fix this task's checks")) { return; }
+        if (!Demand(s.WorkspaceId, Permission.RunAgents, "fix this task's checks") || NoComputerFor(s)) { return; }
         var board = _boards?.FirstOrDefault(b => b.Id == s.WorkspaceId);
         if (board is null) { return; }
         _loadingChecks = true;
