@@ -163,7 +163,7 @@
                             {
                                 <div class="hm-ctx">@_humanRequest.Context</div>
                             }
-                            <input class="hm-note" @bind="_humanNote" @bind:event="oninput" placeholder="Optional note / answer…" />
+                            <input class="hm-note" aria-label="Note or answer (optional)" @bind="_humanNote" @bind:event="oninput" placeholder="Optional note / answer…" />
                             <div class="hm-actions">
                                 <button class="syn-btn ghost" @onclick="RejectHuman"><Icon Name="x" Size="13" /> Reject</button>
                                 <button class="syn-btn green" @onclick="ApproveHuman"><Icon Name="check" Size="13" /> Approve</button>
@@ -189,7 +189,7 @@
                             @if (_bottomTab == 0)
                             {
                                 <p class="muted">Design note — describes the shared state; saved with the graph, not enforced during Run.</p>
-                                <textarea class="syn-code" @bind="_graph.StateSchemaJson" spellcheck="false"></textarea>
+                                <textarea class="syn-code" aria-label="State schema (JSON)" @bind="_graph.StateSchemaJson" spellcheck="false"></textarea>
                             }
                             else if (_bottomTab == 1)
                             {
@@ -206,7 +206,7 @@
                             else if (_bottomTab == 2)
                             {
                                 <div class="syn-runrow">
-                                    <input class="syn-runinput" @bind="_runInput" placeholder="Initial input for the orchestration…" />
+                                    <input class="syn-runinput" aria-label="Initial input" @bind="_runInput" placeholder="Initial input for the orchestration…" />
                                 </div>
                                 @if (_runLog.Count == 0)
                                 {
