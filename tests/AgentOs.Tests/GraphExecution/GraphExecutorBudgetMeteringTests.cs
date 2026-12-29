@@ -75,7 +75,7 @@ public sealed class GraphExecutorBudgetMeteringTests
             ]);
 
     private static GraphExecutor BuildExecutor(IBudgetGuard guard, IPipelineRunRepository repo, Action<string?>? onReqAmbientTenant = null,
-        ILlmClientFactory? llms = null)
+        ILlmClientFactory? llms = null, IQaAgent? qaAgent = null)
     {
         var m = new AgentMetrics("Claude", "claude-sonnet-4", 100, 50, 0.30m, TimeSpan.FromMilliseconds(50));
 
@@ -100,7 +100,7 @@ public sealed class GraphExecutorBudgetMeteringTests
           .Returns(new QaReport(0.95, true, false, [], [], m));
 
         return new GraphExecutor(
-            req, coding, testing, qa,
+            req, coding, testing, qaAgent ?? qa,
             llms ?? Substitute.For<ILlmClientFactory>(),
             Substitute.For<IToolRegistry>(),
             Substitute.For<IToolGateway>(),
@@ -137,6 +137,31 @@ public sealed class GraphExecutorBudgetMeteringTests
         var status = await guard.EvaluateAsync(RunTenant);
         status.SpentUsd.ShouldBe(1.10m);
         status.State.ShouldBe(BudgetState.Exceeded);
+    }
+
+    // The same for a specialist agent's node: it hands back no artifact to read the spend from. Successful nodes count once.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_SpecialistAgentFails_ItsSpendCountsOnce(bool breaksOff)
+    {
+        var options = NewOptions();
+        await using var db = new PipelineDbContext(options, new FixedTenant(CircuitBlankTenant));
+        var repo = new PipelineRunRepository(db, new FixedTenant(CircuitBlankTenant));
+        var config = new InMemoryAppConfigStore();
+        await config.SetForTenantAsync(RunTenant, BudgetGuard.CapKey, "10.00");
+        var guard = new BudgetGuard(config, repo, TimeProvider.System);
+        var answer = new LlmResponse("no json", 1_000, 1_500, 5.00m, TimeSpan.FromSeconds(9), "claude-opus-5-6", "Claude");
+        var llm = Substitute.For<ILlmClient>();
+        llm.SendAsync(Arg.Any<LlmRequest>(), Arg.Any<CancellationToken>()).Returns(_ => breaksOff
+            ? throw new LlmIncompleteException(answer with { Stop = LlmStop.OutputLimit }, 1_500)
+            : answer);
+
+        var run = await BuildExecutor(guard, repo, qaAgent: AgentOs.Tests.EndToEnd.KcBenchHarness.BuildQa(llm))
+            .RunAsync(Sdlc(), "story", nMax: 1, RunTenant, null, _ => Task.CompletedTask);
+
+        run.Completed.ShouldBeFalse();
+        (await guard.EvaluateAsync(RunTenant)).SpentUsd.ShouldBe(5.90m);   // three nodes at 0.30, and the failed one
     }
 
     [Fact]

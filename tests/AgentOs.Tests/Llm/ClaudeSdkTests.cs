@@ -25,6 +25,7 @@ namespace AgentOs.Tests.Llm;
 public sealed class ClaudeSdkTests : IDisposable
 {
     private readonly MessagesApi _api = new();
+    private readonly List<string> _toolInputs = [];
     private readonly HttpClient _http;
 
     public ClaudeSdkTests() => _http = new HttpClient(_api);
@@ -106,7 +107,65 @@ public sealed class ClaudeSdkTests : IDisposable
         result.ToString().ShouldContain("Build succeeded");
     }
 
-    // The next key is asked at once: the SDK's own retries would first wait on a key that is known to be busy or wrong.
+    // Half a command is a command too: "rm -rf build && git pu…". A call from a turn that broke off is never run, and what the
+    // turns before it cost is still counted.
+    [Fact]
+    public async Task ToolLoop_TurnBreaksOff_ItsToolIsNotRun_AndAllTurnsAreCounted()
+    {
+        _api.Answer(ToolCall("src", "tool_use", input: 100, output: 60));
+        _api.Answer(ToolCall("src && git pu", "max_tokens", input: 200, output: 4_000));
+
+        var error = await Should.ThrowAsync<LlmIncompleteException>(() =>
+            PoolWithTool("build_verifier").SendAsync(new LlmRequest("s", "u", "claude-opus-5-6", 0, 4_000, Tools: ["build_verifier"])));
+
+        error.Response.Stop.ShouldBe(LlmStop.OutputLimit);
+        error.Response.InputTokens.ShouldBe(300);
+        error.Response.OutputTokens.ShouldBe(4_060);
+        _api.Bodies.Count.ShouldBe(2);
+        _toolInputs.ShouldHaveSingleItem().ShouldNotContain("git pu");
+    }
+
+    // A tenant's key goes to Anthropic, alone. The SDK would let the machine it runs on decide otherwise.
+    [Fact]
+    public async Task MachineWithCredentialsOfItsOwn_ChangesNothing()
+    {
+        var machine = new Dictionary<string, string>
+        {
+            ["ANTHROPIC_BASE_URL"] = "http://proxy.example:9999", ["ANTHROPIC_AUTH_TOKEN"] = "someone-else", ["ANTHROPIC_API_KEY"] = "another",
+            ["ANTHROPIC_PROFILE"] = "missing", ["ANTHROPIC_CUSTOM_HEADERS"] = "X-Added: yes",
+        };
+        var before = machine.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+        try
+        {
+            foreach (var (name, value) in machine) { Environment.SetEnvironmentVariable(name, value); }
+            _api.Answer(Text("ok", input: 1, output: 1));
+
+            await Pool("tenant-key").SendAsync(Request());
+        }
+        finally
+        {
+            foreach (var (name, value) in before) { Environment.SetEnvironmentVariable(name, value); }
+        }
+
+        var sent = _api.Requests.ShouldHaveSingleItem();
+        sent.Url.ShouldBe("https://api.anthropic.com/v1/messages");
+        sent.Headers["x-api-key"].ShouldBe("tenant-key");
+        sent.Headers.Keys.ShouldNotContain("Authorization");
+        sent.Headers.Keys.ShouldNotContain("X-Added");
+    }
+
+    // Left alone, the SDK gives 1,500 tokens 45 seconds; a model that thinks needs more, and a cut-off call is asked again.
+    [Fact]
+    public async Task SlowAnswer_GetsTheSameTimeWhateverItsLimit()
+    {
+        _api.Answer(Text("ok", input: 1, output: 1));
+
+        await Pool().SendAsync(new LlmRequest("s", "u", "claude-haiku-4-5", 0.1, 1_500));
+
+        _api.Requests.ShouldHaveSingleItem().Headers["X-Stainless-Timeout"].ShouldBe("900");
+    }
+
+    // The next key is asked instead: the SDK's own retries would first wait on a key that is known to be busy or wrong.
     [Theory]
     [InlineData(HttpStatusCode.TooManyRequests, "rate_limit_error")]
     [InlineData((HttpStatusCode)529, "overloaded_error")]
@@ -131,24 +190,45 @@ public sealed class ClaudeSdkTests : IDisposable
         (await Pool("k1", "k2").SendAsync(Request())).Content.ShouldBe("ok");
     }
 
-    // The request itself is wrong: every key would say so, and the person has to read why.
-    [Fact]
-    public async Task BadRequest_IsNotRepeated_AndSaysWhy()
+    // The answer has begun and never ends: the connection breaks in the middle, or nothing more comes.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnswerStartsAndNeverEnds_TheNextKeyAnswers(bool breaks)
     {
-        _api.Fail(HttpStatusCode.BadRequest, "invalid_request_error", "max_tokens: 999999 > 128000");
+        _api.Unfinished(breaks);
+        _api.Answer(Text("ok", input: 1, output: 1));
 
-        var error = await Should.ThrowAsync<Exception>(() => Pool("k1", "k2").SendAsync(Request()));
+        (await PoolWithTool(null, ["k1", "k2"], TimeSpan.FromMilliseconds(300)).SendAsync(Request())).Content.ShouldBe("ok");
 
-        SdkChatClients.Classify(error).ShouldBe(LlmErrorKind.BadRequest);
-        error.Message.ShouldContain("max_tokens: 999999 > 128000");
+        _api.Keys.ShouldBe(["k1", "k2"]);
+    }
+
+    // The request itself is wrong: every key, and every other provider, would get the same. The agents know LlmException, and the
+    // person has to read why.
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "invalid_request_error", "prompt is too long: 214290 tokens > 200000 maximum")]
+    [InlineData(HttpStatusCode.NotFound, "not_found_error", "model: claude-opus-9")]
+    public async Task RejectedRequest_IsNotRepeated_AndSaysWhy(HttpStatusCode status, string type, string message)
+    {
+        _api.Fail(status, type, message);
+        var next = Substitute.For<ILlmClient>();
+
+        var error = await Should.ThrowAsync<LlmException>(() =>
+            new FailoverLlmClient([Pool("k1", "k2"), next], NullLogger<FailoverLlmClient>.Instance).SendAsync(Request()));
+
+        error.StatusCode.ShouldBe((int)status);
+        error.Message.ShouldContain(message);
+        SdkChatClients.IsRateLimited(error).ShouldBeFalse();   // "214290" holds a 429
         _api.Keys.ShouldBe(["k1"]);
+        await next.DidNotReceiveWithAnyArgs().SendAsync(default!, default);
     }
 
     private static LlmRequest Request() => new("s", "u", "claude-sonnet-5-6", 0, 1_000);
 
     private PooledChatLlmClient Pool(params string[] keys) => PoolWithTool(null, keys);
 
-    private PooledChatLlmClient PoolWithTool(string? tool, params string[] keys)
+    private PooledChatLlmClient PoolWithTool(string? tool, string[]? keys = null, TimeSpan? deadline = null)
     {
         var registry = new InMemoryToolRegistry();
         if (tool is not null)
@@ -156,13 +236,23 @@ public sealed class ClaudeSdkTests : IDisposable
             var builds = Substitute.For<ITool>();
             builds.Definition.Returns(new ToolDefinition(tool, "Builds the code.", """{"type":"object","properties":{"path":{"type":"string"}}}"""));
             builds.InvokeAsync(Arg.Any<ToolInvocationRequest>(), Arg.Any<CancellationToken>())
-                .Returns(ci => ToolInvocationResult.Success(ci.Arg<ToolInvocationRequest>().CallId, "Build succeeded"));
+                .Returns(ci =>
+                {
+                    _toolInputs.Add(ci.Arg<ToolInvocationRequest>().Input.ToString()!);
+                    return ToolInvocationResult.Success(ci.Arg<ToolInvocationRequest>().CallId, "Build succeeded");
+                });
             registry.Register(builds);
         }
-        return new("Claude", (key, _) => SdkChatClients.CreateClaude(key, _http), _ => ValueTask.FromResult<IReadOnlyList<string>>(keys.Length == 0 ? ["k1"] : keys),
+        return new("Claude", (key, _) => SdkChatClients.CreateClaude(key, _http), _ => ValueTask.FromResult<IReadOnlyList<string>>(keys is { Length: > 0 } ? keys : ["k1"]),
             new ApiKeyRouter(TimeProvider.System), SdkChatClients.IsRateLimited, _ => null, NullLogger.Instance, TimeSpan.FromMilliseconds(1),
-            toolRegistry: registry, classifyError: SdkChatClients.Classify);
+            toolRegistry: registry, classifyError: SdkChatClients.Classify, answerDeadline: deadline);
     }
+
+    private static string ToolCall(string path, string stop, int input, int output) => $$"""
+        {"id":"msg_3","type":"message","role":"assistant","model":"claude-opus-5-6","stop_reason":"{{stop}}","stop_sequence":null,
+         "content":[{"type":"tool_use","id":"toolu_1","name":"build_verifier","input":{"path":"{{path}}" } }],
+         "usage":{"input_tokens":{{input}},"output_tokens":{{output}} } }
+        """;
 
     private static string Text(string text, int input, int output, int cacheRead = 0) => $$"""
         {"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","stop_sequence":null,
@@ -180,6 +270,8 @@ public sealed class ClaudeSdkTests : IDisposable
 
         public List<string> Keys { get; } = [];
 
+        public List<(string Url, Dictionary<string, string> Headers)> Requests { get; } = [];
+
         public void Answer(string json) => Add(HttpStatusCode.OK, json);
 
         public void Fail(HttpStatusCode status, string type, string message = "no")
@@ -187,9 +279,19 @@ public sealed class ClaudeSdkTests : IDisposable
 
         public void Break() => _answers.Enqueue(null);
 
+        // 200 and the first half of a message, then an error or silence.
+        public void Unfinished(bool breaks)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new HalfAMessage(breaks)) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            _owned.Add(response);
+            _answers.Enqueue(response);
+        }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Keys.Add(request.Headers.GetValues("x-api-key").Single());
+            Requests.Add((request.RequestUri!.ToString(), request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase)));
             Bodies.Add(JsonElement.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)));
             return _answers.Dequeue() ?? throw new HttpRequestException(HttpRequestError.ResponseEnded, "The connection broke.");
         }
@@ -205,6 +307,48 @@ public sealed class ClaudeSdkTests : IDisposable
             var response = new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
             _owned.Add(response);
             _answers.Enqueue(response);
+        }
+    }
+
+    private sealed class HalfAMessage(bool breaks) : System.IO.Stream
+    {
+        private bool _begun;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_begun)
+            {
+                _begun = true;
+                return Encoding.UTF8.GetBytes("""{"id":"msg_1","type":"mess""", buffer.Span);
+            }
+            if (breaks) { throw new System.IO.IOException("The response ended prematurely."); }
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
         }
     }
 }

@@ -31,7 +31,7 @@ public sealed class UsageReaderTests
     [Fact]
     public void Normalize_AnthropicRaw_AddsCacheClassesToTheirInputTokens()
     {
-        // Anthropic: input_tokens EXCLUDES cache reads/writes; the adapter only copies input_tokens.
+        // Anthropic: input_tokens EXCLUDES cache reads/writes, so the three are added up here, whatever an adapter made of them.
         var raw = ClaudeMessage(input: 300, cacheRead: 9_000, cacheWrite: 700, output: 400, thinking: 250);
         var u = UsageReader.Read(UsageReader.Normalize(new UsageDetails { InputTokenCount = 300, OutputTokenCount = 400 }, raw));
 

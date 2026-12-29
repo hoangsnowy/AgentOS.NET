@@ -7,7 +7,9 @@ using System.ClientModel;
 using System.Net;
 using System.Net.Http;
 using AgentOs.SharedKernel.Telemetry;
+using AgentOs.Domain.Llm;
 using Anthropic;
+using Anthropic.Core;
 using Anthropic.Exceptions;
 using Azure.AI.OpenAI;
 using Microsoft.Extensions.AI;
@@ -16,16 +18,31 @@ namespace AgentOs.Modules.Llm;
 
 internal static class SdkChatClients
 {
-    /// <summary>Claude via Anthropic's own SDK and its <see cref="IChatClient"/> adapter. The SDK's retries are off: the pool
-    /// goes to the next key at once instead of waiting on this one. Wrapped so the owning <see cref="AnthropicClient"/> is
-    /// disposed with the chat client (the pool owns the result for the process lifetime and disposes it on shutdown).</summary>
-    /// <param name="apiKey">The key. Set explicitly, so the SDK looks for no other credential on the machine.</param>
+    /// <summary>The longest one answer may take, on every HTTP-backed provider: what an agent's answer on a paired computer gets by
+    /// default. Without it, Anthropic's SDK gives a call 30 s per 1,000 output tokens, too little for a model that thinks.</summary>
+    public static readonly TimeSpan AnswerDeadline = LlmRequest.AgentAnswerTimeout;
+
+    /// <summary>Claude via Anthropic's own SDK and its <see cref="IChatClient"/> adapter. The SDK's retries are off: the pool tries
+    /// the next key instead of this one again. Wrapped so the owning <see cref="AnthropicClient"/> is disposed with the chat
+    /// client (the pool owns the result for the process lifetime and disposes it on shutdown).</summary>
+    /// <remarks>Every option that the SDK would otherwise read from the machine (environment variables, a signed-in profile) is
+    /// given here: a tenant's key and prompts go to Anthropic's own address, with that key and nothing else.</remarks>
+    /// <param name="apiKey">The tenant's (or the platform's) key.</param>
     /// <param name="http">The transport; null = the SDK's own.</param>
     public static IChatClient CreateClaude(string apiKey, HttpClient? http = null)
     {
-        var client = http is null
-            ? new AnthropicClient { ApiKey = apiKey, MaxRetries = 0 }
-            : new AnthropicClient { ApiKey = apiKey, MaxRetries = 0, HttpClient = http };
+        var options = new ClientOptions
+        {
+            ApiKey = apiKey,
+            AuthToken = null,
+            Credentials = null,
+            BaseUrl = EnvironmentUrl.Production,
+            ExtraHeaders = null,
+            MaxRetries = 0,
+            Timeout = AnswerDeadline,
+        };
+        if (http is not null) { options.HttpClient = http; }
+        var client = new AnthropicClient(options);
         return new OwningChatClient(client.AsIChatClient(), client);
     }
 
@@ -94,11 +111,13 @@ internal static class SdkChatClients
                 case HttpRequestException hre when hre.StatusCode is { } sc:
                     if (FromStatus((int)sc) is { } k2) { return k2; }
                     break;
-                // A non-cancellation timeout surfaces as TaskCanceledException/TimeoutException; a transport
-                // failure as a SocketException. All are transient — another key/attempt may succeed. (Caller
-                // cancellation is handled separately, before classification.)
-                case TaskCanceledException:
+                // A non-cancellation timeout surfaces as OperationCanceledException/TimeoutException; a transport
+                // failure as a SocketException, or as an IOException when it hits the answer half-way. All are
+                // transient — another key/attempt may succeed. (Caller cancellation is handled separately, before
+                // classification.)
+                case OperationCanceledException:
                 case TimeoutException:
+                case System.IO.IOException:
                 case System.Net.Sockets.SocketException:
                     return LlmErrorKind.Transient;
             }
@@ -136,6 +155,21 @@ internal static class SdkChatClients
         return LlmErrorKind.Other;
     }
 
+    /// <summary>The HTTP status an SDK error carries, anywhere in its chain; null when the provider never answered.</summary>
+    public static int? StatusOf(Exception? ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            switch (e)
+            {
+                case ClientResultException { Status: > 0 } cre: return cre.Status;
+                case AnthropicApiException api: return (int)api.StatusCode;
+                case HttpRequestException { StatusCode: { } status }: return (int)status;
+            }
+        }
+        return null;
+    }
+
     // HTTP status → error kind. Returns null when the status carries no failover signal (let the chain /
     // message heuristics decide).
     private static LlmErrorKind? FromStatus(int status) => status switch
@@ -150,14 +184,10 @@ internal static class SdkChatClients
     // Narrow check kept only so the legacy IsRateLimited helper stays 429-specific (not any transient).
     private static bool IsRateLimitShaped(Exception? ex)
     {
+        // The status decides when there is one: the message can carry the provider's whole answer, in which a "429" can be anything.
+        if (StatusOf(ex) is { } status) { return status is 429 or 529; }
         for (var e = ex; e is not null; e = e.InnerException)
         {
-            if (e is ClientResultException { Status: 429 }
-                or AnthropicApiException { StatusCode: HttpStatusCode.TooManyRequests }
-                or HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
-            {
-                return true;
-            }
             var msg = e.Message;
             if (!string.IsNullOrEmpty(msg)
                 && (msg.Contains("429", StringComparison.Ordinal)

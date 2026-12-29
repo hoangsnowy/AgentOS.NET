@@ -46,8 +46,9 @@ internal sealed class FailoverLlmClient : ILlmClient
             }
             // Narrow by design: only a provider-level LlmException triggers failover, and only while a
             // next provider exists. On the last link the guard is false, so its exception propagates. An answer that
-            // breaks off or is a refusal is no outage: the person has to hear about it, not get another model's.
-            catch (LlmException ex) when (i + 1 < _chain.Count && ex is not LlmIncompleteException)
+            // breaks off or is a refusal, and a request the provider rejected as wrong, are no outage: the person has to
+            // hear about it, not get another model's answer.
+            catch (LlmException ex) when (i + 1 < _chain.Count && ex is not (LlmIncompleteException or { StatusCode: >= 400 and < 500 }))
             {
                 _logger.LogWarning(
                     "[failover] provider '{Failed}' unavailable ({Reason}) — falling over to '{Next}'.",

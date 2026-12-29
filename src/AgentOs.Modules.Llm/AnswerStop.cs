@@ -1,6 +1,6 @@
 // Why a model stopped, across providers. Microsoft.Extensions.AI knows "length" and "content filter"; Anthropic has more reasons
-// (a context that is full, a schema that was not met), so Claude's are read from the raw message. In a tool loop the last turn
-// decides: it is the one whose text becomes the answer.
+// (a context that is full, a schema that was not met), so Claude's are read from the raw message. A tool loop ends with
+// the turn that broke off (UsageNormalizingChatClient takes its tool calls out), so the last turn always tells.
 
 using AgentOs.Domain.Llm;
 using Anthropic.Models.Messages;

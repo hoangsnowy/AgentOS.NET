@@ -32,6 +32,7 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
     private readonly Func<Exception, TimeSpan?> _retryAfter;
     private readonly ILogger _logger;
     private readonly TimeSpan _baseDelay;
+    private readonly TimeSpan _answerDeadline;
     private readonly IToolRegistry? _toolRegistry;
     private readonly ITenantContext? _tenantContext;
     // Root provider for resolving the request-scoped ITenantContext PER CALL. This client is a keyed
@@ -69,7 +70,8 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
         Func<string>? cacheKeyDiscriminator = null,
         Func<string, string>? modelResolver = null,
         Func<string, TokenUsage, decimal?>? costOverride = null,
-        Func<string?>? defaultModel = null)
+        Func<string?>? defaultModel = null,
+        TimeSpan? answerDeadline = null)
     {
         _defaultModel = defaultModel;
         Provider = string.IsNullOrWhiteSpace(provider) ? throw new ArgumentException("provider required", nameof(provider)) : provider;
@@ -84,6 +86,7 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
         _retryAfter = retryAfter ?? (_ => null);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _baseDelay = baseDelay ?? TimeSpan.FromSeconds(1);
+        _answerDeadline = answerDeadline ?? SdkChatClients.AnswerDeadline;
         _toolRegistry = toolRegistry;
         _tenantContext = tenantContext;
         _tenantProvider = tenantProvider;
@@ -169,10 +172,13 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             // One span per attempt; usage/metrics fire only on the success return below, so a 429
             // failover attempt (handled in the catch) never double-counts tokens or cost.
             using var activity = LlmTelemetry.StartChat(genAiSystem, model, tenantId);
+            // An SDK's own time-out can end with the first byte; an answer that stalls after it must not hold the agent forever.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(_answerDeadline);
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                var response = await chat.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+                var response = await chat.GetResponseAsync(messages, options, deadline.Token).ConfigureAwait(false);
                 stopwatch.Stop();
 
                 // Already normalised per turn (and summed across a tool loop) — read it, don't re-apply raw usage.
@@ -227,8 +233,15 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             // unclassified error is non-retryable and propagates. (CodeQL cs/catch-of-all-exceptions is
             // expected to flag this single line.)
             catch (Exception ex) when (ShouldFailover(ex)) { await HandleFailover(ex).ConfigureAwait(false); }
-            // A non-retryable failure (400 bad request, unclassified) propagates — but is still COUNTED, so the
-            // error-rate panel + AgentOsLlmErrorRateHigh see it (E1.10). Not a cancellation by the caller (above).
+            // The request itself is wrong (a prompt that is too long, an unknown model): every key would say so. The agents
+            // know LlmException, not each SDK's own types, and the person has to read the provider's reason.
+            catch (Exception ex) when (ex is not LlmException && _classify(ex) == LlmErrorKind.BadRequest)
+            {
+                LlmTelemetry.RecordError(activity, ex.Message, genAiSystem, model, ErrorTypeOf(ex), request.AgentRole);
+                throw new LlmException($"{Provider} did not accept the request: {ex.Message}", Provider, SdkChatClients.StatusOf(ex) ?? 400, ex);
+            }
+            // An unclassified failure propagates — but is still COUNTED, so the error-rate panel +
+            // AgentOsLlmErrorRateHigh see it (E1.10). Not a cancellation by the caller (above).
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 LlmTelemetry.RecordError(activity, ex.Message, genAiSystem, model, ErrorTypeOf(ex), request.AgentRole);

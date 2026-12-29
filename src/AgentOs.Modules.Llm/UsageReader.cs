@@ -117,7 +117,8 @@ public static class UsageReader
 }
 
 /// <summary>Normalises each provider turn's usage (see <see cref="UsageReader"/>). Place it directly over the
-/// provider client, beneath function invocation, so tool-calling loops keep per-turn cache detail.</summary>
+/// provider client, beneath function invocation, so tool-calling loops keep per-turn cache detail — and so a turn that broke
+/// off never gets its tools run: its last call can be cut in the middle of a command.</summary>
 public sealed class UsageNormalizingChatClient(IChatClient inner) : DelegatingChatClient(inner)
 {
     /// <inheritdoc />
@@ -126,6 +127,14 @@ public sealed class UsageNormalizingChatClient(IChatClient inner) : DelegatingCh
     {
         var response = await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         response.Usage = UsageReader.Normalize(response.Usage, response.RawRepresentation);
+        if (AnswerStop.Of(response) != LlmStop.Completed)
+        {
+            // Without a call the tool loop ends here, with the usage of all its turns, and the gateway reports the stop.
+            foreach (var message in response.Messages)
+            {
+                message.Contents = [.. message.Contents.Where(c => c is not FunctionCallContent)];
+            }
+        }
         return response;
     }
 
