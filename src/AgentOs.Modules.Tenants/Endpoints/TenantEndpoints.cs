@@ -144,6 +144,7 @@ internal static class TenantEndpoints
             catch (KeycloakUserLeftBehindException ex) { return IdentityFailed(ex); }
             catch (System.Net.Http.HttpRequestException ex) { return IdentityFailed(ex); }
             catch (TimeoutException ex) { return IdentityFailed(ex); }
+            catch (Polly.ExecutionRejectedException ex) { return IdentityFailed(ex); }   // its timeout, or an open circuit
             // HttpClient reports its own timeout as a cancellation; a caller that went away is not a failure to report.
             catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { return IdentityFailed(ex); }
             catch (InvalidOperationException ex)

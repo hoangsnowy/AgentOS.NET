@@ -518,6 +518,29 @@ public sealed class TenantSignupServiceTests
         await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("bob2", "bob@acme.test", invite.Token)));
     }
 
+    // Nobody knows whether there is an account: the trail names it, so that somebody can look.
+    [Theory]
+    [InlineData("bob", "bob")]
+    [InlineData("bob\nforged line", null)]
+    public async Task SignupAsync_KeycloakNeverSaid_TheTrailNamesTheAccountThatMayExist(string username, string? named)
+    {
+        var (svc, kc, _, audit, _) = Invitable();
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default)
+            .ThrowsAsyncForAnyArgs(KeycloakUserLeftBehindException.Unknown(username + new string('x', named is null ? 400 : 0), new TimeoutException()));
+
+        var error = await Should.ThrowAsync<KeycloakUserLeftBehindException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+
+        SignupErrors.ForPublic(error).ShouldBe(SignupErrors.Unconfirmed);
+        var row = audit.Entries.Single(e => e.Action == AuditActions.InvitationRefused);
+        row.UserId.ShouldBeNull();
+        var target = row.Target.ShouldNotBeNull();
+        target.ShouldContain("reason=account_unrecorded,username=" + (named ?? "bob"));
+        target.ShouldNotContain("\n");
+        target.Length.ShouldBeLessThan(256);   // the column's length: a longer row would not be written at all
+        (await svc.PreviewInvitationAsync(invite.Token))!.Status.ShouldBe(InvitationStatus.Accepted);
+    }
+
     // Keycloak created the account, the rest failed and the compensating delete failed too: the account is there, so
     // the invitation stays used and the audit row names the account for the operator.
     [Fact]

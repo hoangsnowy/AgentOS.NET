@@ -165,6 +165,8 @@ public sealed class AuditAndInvitationsRealPostgresTests
                 var bob = new ApiTokenActor("bob", "bob-1", IsAdmin: false, ["developer"]);
                 var (_, personal) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "laptop", ApiTokenKind.Personal, [ApiTokenScopes.Read], 30, bob));
                 (await Tokens(db).ListAsync(A, bob)).ShouldHaveSingleItem().Name.ShouldBe("laptop");
+                var (old, _) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "old laptop", ApiTokenKind.Personal, [ApiTokenScopes.Read], 30, bob));
+                (await Tokens(db).RevokeAsync(A, old.Id, bob)).ShouldBeTrue();
                 (await Tokens(db).RevokeForOwnerAsync(A, "bob-1", "admin")).ShouldBe(1);
                 (await Tokens(db).ValidateAsync(personal)).ShouldBeNull();
             }

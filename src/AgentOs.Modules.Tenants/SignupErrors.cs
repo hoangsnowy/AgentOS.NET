@@ -24,11 +24,16 @@ public static class SignupErrors
     /// <summary>Shown when the identity service could not be reached.</summary>
     public const string Unreachable = "Could not reach the identity service. Please try again.";
 
+    /// <summary>Shown when an account is, or may be, there although its creation failed: trying again would say "taken", or, with an
+    /// invitation, "already used".</summary>
+    public const string Unconfirmed = "We couldn't confirm that your account was created. Wait a few minutes, then try to sign in. "
+        + "If that doesn't work, ask an administrator of the workspace for help or for a new invitation.";
+
     /// <summary>True when <paramref name="ex"/> is a failure of the identity service (its detail is for the log only),
     /// false for the product's own validation messages.</summary>
     public static bool IsIdentityFailure(Exception ex) =>
         ex is KeycloakAdminException or KeycloakUserLeftBehindException or HttpRequestException or TimeoutException
-            or OperationCanceledException;
+            or OperationCanceledException or Polly.ExecutionRejectedException;
 
     /// <summary>The message an anonymous caller sees for <paramref name="ex"/>.</summary>
     public static string ForPublic(Exception ex)
@@ -37,8 +42,9 @@ public static class SignupErrors
         return ex switch
         {
             KeycloakAdminException { StatusCode: HttpStatusCode.Conflict } => Taken,
-            KeycloakAdminException or KeycloakUserLeftBehindException => Unavailable,
-            HttpRequestException or TimeoutException or OperationCanceledException => Unreachable,
+            KeycloakUserLeftBehindException => Unconfirmed,
+            KeycloakAdminException => Unavailable,
+            HttpRequestException or TimeoutException or OperationCanceledException or Polly.ExecutionRejectedException => Unreachable,
             _ => ex.Message,
         };
     }

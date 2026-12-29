@@ -49,7 +49,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
     private readonly InvitationAttempts _attempts;
 
     /// <summary>Shown when the account was made and could not be recorded.</summary>
-    internal const string NotFinished = "Your account couldn't be set up completely, so it was removed again. Try again in a few minutes. "
+    internal const string NotFinished = "Your account couldn't be set up completely. Try again in a few minutes. "
         + "If the link no longer works then, ask an administrator of the workspace for a new invitation.";
 
     private static readonly TimeSpan[] BindRetries = [TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(1)];
@@ -176,10 +176,7 @@ internal sealed partial class TenantSignupService : ITenantSignupService
             {
                 await _kc.DeleteUserAsync(kcUserId, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (System.Net.Http.HttpRequestException rollbackEx) { RollbackKeycloak(rollbackEx); }
-            catch (JsonException rollbackEx) { RollbackKeycloak(rollbackEx); }
-            catch (TimeoutException rollbackEx) { RollbackKeycloak(rollbackEx); }
-            catch (InvalidOperationException rollbackEx) { RollbackKeycloak(rollbackEx); }
+            catch (Exception rollbackEx) when (KeycloakAdminClient.IsFailedCall(rollbackEx)) { RollbackKeycloak(rollbackEx); }
             throw new InvalidOperationException(
                 $"Tenant registry write failed for '{tenantId}'; Keycloak user rolled back.", dbEx);
         }
@@ -262,7 +259,12 @@ internal sealed partial class TenantSignupService : ITenantSignupService
                 "Invitation {InvitationId} was used, but creating the account did not finish cleanly (user {UserId}); it stays used.",
                 invitation.Id, LogSafe.Scrub(userId ?? "unknown"));
             if (userId is not null) { _ = await BindAsync(invitation, userId).ConfigureAwait(false); }
-            await AuditQuietlyAsync(invitation, "account_unrecorded", userId).ConfigureAwait(false);
+            // Without an id the name is all an administrator has to look for the account. An anonymous visitor typed it, and
+            // Keycloak never got to check it.
+            var name = userId is null && (ex as KeycloakUserLeftBehindException)?.Username is { Length: > 0 } username
+                ? ",username=" + LogSafe.Scrub(username.Length > 100 ? username[..100] : username)
+                : string.Empty;
+            await AuditQuietlyAsync(invitation, "account_unrecorded" + name, userId).ConfigureAwait(false);
             throw;
         }
 

@@ -122,9 +122,9 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 ### Security
 
 - **API tokens are under row-level security** like every other tenant table; no table is exempt any more (#337).
-- **Revoking an invitation always holds** (#337): also when somebody is using it at that moment, the account is taken back.
-  An account that could not be recorded is taken back too, and when Keycloak's answer to "create this account" gets lost,
-  the account is looked up instead of being taken for not made.
+- **Revoking an invitation also holds while somebody is using it** (#337): the account just made is taken back. So is one that
+  could not be recorded. When Keycloak's answer to "create this account" gets lost, the account is looked up instead of being
+  taken for not made; if that settles nothing, the audit trail names the account an administrator should look for.
 - **An invitation link no longer tells the invited address** (#337). The sign-up page asks for it, ten wrong addresses
   close the link for an hour, and `email` is gone from the answer of `GET /v1/tenants/invitations/preview` (the security
   exception of the [deprecation policy](docs/API.md#deprecation-policy)); clients ask the invitee.

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Modules.Tenants.Keycloak;
@@ -40,10 +41,13 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
         _keycloak.Dispose();
     }
 
-    public static TheoryData<string> Lost => ["resilience timeout", "client timeout", "connection broke", "bad gateway", "gateway timeout", "created without address"];
+    public static TheoryData<string> Lost => ["resilience timeout", "client timeout", "connection broke", "bad gateway", "gateway timeout", "request timeout", "created without address"];
 
+    // A proxy also says 503, or 500, when the connection broke after it had passed the request on.
     [Theory]
     [MemberData(nameof(Lost))]
+    [InlineData("server error")]
+    [InlineData("unavailable")]
     public async Task CreateUserAsync_AnswerLost_AccountIsThere_GoesOnWithIt(string how)
     {
         _keycloak.OnCreate = () => { _keycloak.Add("u-bob"); return Lose(how); };
@@ -87,15 +91,28 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
         (await Should.ThrowAsync<KeycloakUserLeftBehindException>(CreateAsync)).UserId.ShouldBeNull();
     }
 
-    // Somebody else's account of that name is never taken for the new one: going on would give it roles, or delete it.
+    // A real outage must not use invitations up: Keycloak says 503, and that there is no such account.
     [Theory]
-    [InlineData("bob@acme.test", "other", 0)]
-    [InlineData("robert@acme.test", "acme", 0)]
-    [InlineData("bob@acme.test", "acme", 5)]
-    public async Task CreateUserAsync_AnswerLost_AnotherAccountOfThatName_IsNotTaken(string email, string tenant, int minutesOld)
+    [InlineData("server error")]
+    [InlineData("unavailable")]
+    public async Task CreateUserAsync_KeycloakFailed_AndThereIsNoAccount_IsARefusal(string how)
     {
-        _keycloak.Add("u-else", email, tenant, minutesOld);
-        _keycloak.OnCreate = () => Lose("resilience timeout");
+        _keycloak.OnCreate = () => Lose(how);
+
+        await Should.ThrowAsync<KeycloakAdminException>(CreateAsync);
+
+        _keycloak.Looks.ShouldBe(1);
+    }
+
+    // The person tried again with the same values, and that call made the account. Going on with it here would give it this
+    // call's roles, or delete it when this call fails later on.
+    [Theory]
+    [InlineData("resilience timeout")]
+    [InlineData("unavailable")]
+    public async Task CreateUserAsync_AnswerLost_AnotherCallsAccountWithTheSameValues_IsNotTaken(string how)
+    {
+        _keycloak.Add("u-else", mark: "another-call");
+        _keycloak.OnCreate = () => Lose(how);
 
         (await Should.ThrowAsync<KeycloakUserLeftBehindException>(CreateAsync)).UserId.ShouldBeNull();
 
@@ -134,6 +151,9 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
 
     private static HttpResponseMessage Lose(string how) => how switch
     {
+        "server error" => new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("") },
+        "unavailable" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("upstream connect error") },
+        "request timeout" => new HttpResponseMessage(HttpStatusCode.RequestTimeout) { Content = new StringContent("") },
         "resilience timeout" => throw new TimeoutRejectedException(),
         "client timeout" => throw new TaskCanceledException("timeout"),
         "connection broke" => throw new HttpRequestException(HttpRequestError.ResponseEnded, "ended"),
@@ -146,6 +166,8 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
     private sealed class FakeKeycloak : HttpMessageHandler
     {
         private readonly List<object> _users = [];
+        private string _mark = string.Empty;
+        private readonly List<HttpResponseMessage> _owned = [];
 
         public Func<HttpResponseMessage> OnCreate { get; set; } = () => Created("u-new");
 
@@ -166,17 +188,17 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
         public static HttpResponseMessage Created(string id)
             => new(HttpStatusCode.Created) { Headers = { Location = new Uri($"http://kc/admin/realms/agentic/users/{id}") } };
 
-        public void Add(string id, string email = "bob@acme.test", string tenant = "acme", int minutesOld = 0)
+        // The mark of the create request at hand, unless another is given.
+        public void Add(string id, string? mark = null)
             => _users.Add(new
             {
                 id,
                 username = "bob",
-                email,
-                createdTimestamp = DateTimeOffset.UtcNow.AddMinutes(-minutesOld).ToUnixTimeMilliseconds(),
-                attributes = new Dictionary<string, string[]> { ["tenant"] = [tenant] },
+                email = "bob@acme.test",
+                attributes = new Dictionary<string, string[]> { ["tenant"] = ["acme"], ["agentos_creation"] = [mark ?? _mark] },
             });
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             var id = path.Split('/').SkipWhile(p => p != "users").Skip(1).FirstOrDefault() ?? string.Empty;
@@ -185,12 +207,12 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
             if (request.Method == HttpMethod.Delete)
             {
                 Deleted.Add(id);
-                return Task.FromResult(OnDelete());
+                return OnDelete();
             }
             if (path.EndsWith("/role-mappings/realm", StringComparison.Ordinal))
             {
                 Granted.Add(id);
-                return Task.FromResult(OnGrant());
+                return OnGrant();
             }
             if (request.Method == HttpMethod.Get)
             {
@@ -198,10 +220,22 @@ public sealed class KeycloakAdminClientLostAnswerTests : IDisposable
                 return Json(_users);
             }
             Creates++;
-            return Task.FromResult(OnCreate());
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            _mark = body.RootElement.GetProperty("attributes").GetProperty("agentos_creation")[0].GetString()!;
+            return OnCreate();
         }
 
-        private static Task<HttpResponseMessage> Json(object body)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) });
+        private HttpResponseMessage Json(object body)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
+            _owned.Add(response);
+            return response;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { _owned.ForEach(r => r.Dispose()); }
+            base.Dispose(disposing);
+        }
     }
 }

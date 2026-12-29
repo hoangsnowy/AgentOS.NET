@@ -29,22 +29,23 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
     private readonly HttpClient _http;
     private readonly KeycloakAdminOptions _options;
     private readonly ILogger<KeycloakAdminClient> _logger;
-    private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private string? _cachedToken;
     private DateTimeOffset _cachedTokenExpiresAt;
 
+    // A random value on every account this client makes: how a call whose answer got lost knows its own account again.
+    private const string CreationMark = "agentos_creation";
+
     /// <summary>How long to wait before the second look for an account whose creation Keycloak did not confirm.</summary>
     internal TimeSpan SecondLook { get; init; } = TimeSpan.FromSeconds(3);
 
-    public KeycloakAdminClient(HttpClient http, IOptions<KeycloakAdminOptions> options, ILogger<KeycloakAdminClient> logger, TimeProvider? clock = null)
+    public KeycloakAdminClient(HttpClient http, IOptions<KeycloakAdminOptions> options, ILogger<KeycloakAdminClient> logger)
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(options);
         _http = http;
         _options = options.Value;
         _logger = logger;
-        _clock = clock ?? TimeProvider.System;
         if (_http.BaseAddress is null && !string.IsNullOrWhiteSpace(_options.BaseUrl))
         {
             _http.BaseAddress = new Uri(_options.BaseUrl.TrimEnd('/') + "/");
@@ -75,6 +76,8 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
         // invite without sendVerifyEmail, or self-signup with no email — leave it true so the user
         // can log in immediately.
         var emailVerified = !sendVerifyEmail;
+        var mark = Guid.NewGuid().ToString("N");
+        var attributes = new Dictionary<string, string[]> { ["tenant"] = [tenantId], [CreationMark] = [mark] };
         object createBody = string.IsNullOrEmpty(password)
             ? new
             {
@@ -84,7 +87,7 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
                 lastName = username,
                 enabled = true,
                 emailVerified,
-                attributes = new Dictionary<string, string[]> { ["tenant"] = new[] { tenantId } },
+                attributes,
             }
             : new
             {
@@ -94,7 +97,7 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
                 lastName = username,
                 enabled = true,
                 emailVerified,
-                attributes = new Dictionary<string, string[]> { ["tenant"] = new[] { tenantId } },
+                attributes,
                 credentials = new[]
                 {
                     new { type = "password", value = password, temporary = false },
@@ -102,7 +105,7 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
             };
         // Sent once: a retry of a creation that had worked would be answered with 409 "user exists".
         using var create = BuildRequest(HttpMethod.Post, $"admin/realms/{_options.Realm}/users", token, createBody).SendOnce();
-        var userId = await SendCreateAsync(create, username, email, tenantId, token, ct).ConfigureAwait(false);
+        var userId = await SendCreateAsync(create, username, mark, token, ct).ConfigureAwait(false);
 
         // The account exists from here on. Whatever fails next (a role grant, a cancelled request, a dropped
         // connection) must not leave it behind: callers take "CreateUserAsync threw" as "no account was created" and
@@ -125,13 +128,13 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
     }
 
     // The new account's id. Callers take an ordinary exception as "there is no account", so one is thrown only when that is
-    // certain: Keycloak refused, or the request never reached it. When the answer got lost, the account is looked up instead.
-    private async Task<string> SendCreateAsync(
-        HttpRequestMessage create, string username, string email, string tenantId, string token, CancellationToken ct)
+    // certain: Keycloak refused, or the request never reached it. When the answer got lost, the account is looked up by the
+    // mark this very call gave it: the same person may be trying a second time, and that other call's account is not ours to
+    // go on with, or to delete.
+    private async Task<string> SendCreateAsync(HttpRequestMessage create, string username, string mark, string token, CancellationToken ct)
     {
-        // Keycloak stamps the account with its own clock; a minute covers the difference between two servers.
-        var notBefore = _clock.GetUtcNow() - TimeSpan.FromMinutes(1);
         Exception lost;
+        var mayStillCome = true;
         try
         {
             using var resp = await _http.SendAsync(create, ct).ConfigureAwait(false);
@@ -141,8 +144,10 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
             }
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             var refused = KeycloakAdminException.Refused("create-user", resp.StatusCode, body);
-            // A gateway that gave up says nothing about Keycloak behind it, and "created" without an address is no refusal.
-            if (!resp.IsSuccessStatusCode && resp.StatusCode is not (HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)) { throw refused; }
+            // "Created" without an address is no refusal, and an error of a gateway says little about Keycloak behind it.
+            if ((int)resp.StatusCode is >= 400 and < 500 && resp.StatusCode != HttpStatusCode.RequestTimeout) { throw refused; }
+            // After these, "there is none" can be believed: Keycloak failed, or was not there. The others gave up waiting for it.
+            mayStillCome = resp.StatusCode is not (HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable);
             lost = refused;
         }
         catch (Exception ex) when (MayHaveArrived(ex))
@@ -152,12 +157,14 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
 
         for (var look = 0; look < 2; look++)
         {
-            if (look > 0) { await Task.Delay(SecondLook, _clock, CancellationToken.None).ConfigureAwait(false); }
-            if (await FindCreatedAsync(username, email, tenantId, notBefore, token).ConfigureAwait(false) is { } userId)
+            if (look > 0) { await Task.Delay(SecondLook, CancellationToken.None).ConfigureAwait(false); }
+            var (answered, userId) = await FindMarkedAsync(username, mark, token).ConfigureAwait(false);
+            if (userId is not null)
             {
                 _logger.LogWarning(lost, "Keycloak did not confirm user {UserId}, but the account is there; going on with it.", LogSafe.Scrub(userId));
                 return userId;
             }
+            if (answered && !mayStillCome) { throw lost; }
         }
         throw KeycloakUserLeftBehindException.Unknown(username, lost);
     }
@@ -171,32 +178,31 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
         _ => false,
     };
 
-    // The account this very call made: the same name, address and workspace, and not older than the call. Null when there is
-    // none, or when Keycloak doesn't answer this either.
-    private async Task<string?> FindCreatedAsync(string username, string email, string tenantId, DateTimeOffset notBefore, string token)
+    // The account that carries this call's mark; whether Keycloak answered at all. A realm that doesn't keep the mark (its user
+    // profile drops attributes it doesn't know) shows none: then nobody knows, which is safe.
+    private async Task<(bool Answered, string? UserId)> FindMarkedAsync(string username, string mark, string token)
     {
         try
         {
             using var req = BuildRequest(HttpMethod.Get,
                 $"admin/realms/{_options.Realm}/users?username={Uri.EscapeDataString(username)}&exact=true&briefRepresentation=false", token);
             using var resp = await _http.SendAsync(req, CancellationToken.None).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) { return null; }
+            if (!resp.IsSuccessStatusCode) { return (false, null); }
             var users = await resp.Content.ReadFromJsonAsync<List<UserDto>>(CancellationToken.None).ConfigureAwait(false) ?? [];
-            return users.Find(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(u.Email ?? string.Empty, email, StringComparison.OrdinalIgnoreCase)
-                && u.Attributes is { } attributes && attributes.TryGetValue("tenant", out var tenants) && tenants.Contains(tenantId)
-                && u.CreatedTimestamp >= notBefore.ToUnixTimeMilliseconds())?.Id;
+            var ours = users.Find(u => u.Attributes is { } attributes && attributes.TryGetValue(CreationMark, out var marks) && marks.Contains(mark));
+            // An account of that name without our mark leaves it open: another call's, or ours in a realm that keeps no marks.
+            return (users.Count == 0, ours?.Id);
         }
         catch (Exception ex) when (IsFailedCall(ex))
         {
             _logger.LogWarning(ex, "Looking for an account that Keycloak did not confirm failed.");
-            return null;
+            return (false, null);
         }
     }
 
     // HttpClient reports its own timeout as a TaskCanceledException even with CancellationToken.None; the resilience handler
     // (ServiceDefaults) throws its own kinds for a timeout and an open circuit.
-    private static bool IsFailedCall(Exception ex)
+    internal static bool IsFailedCall(Exception ex)
         => ex is HttpRequestException or InvalidOperationException or TimeoutException or OperationCanceledException or JsonException
             or ExecutionRejectedException;
 
@@ -587,7 +593,6 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
         [JsonPropertyName("email")] public string? Email { get; set; }
         [JsonPropertyName("enabled")] public bool Enabled { get; set; }
         [JsonPropertyName("emailVerified")] public bool EmailVerified { get; set; }
-        [JsonPropertyName("createdTimestamp")] public long? CreatedTimestamp { get; set; }
         [JsonPropertyName("attributes")] public Dictionary<string, List<string>>? Attributes { get; set; }
     }
 }

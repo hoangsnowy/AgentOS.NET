@@ -38,7 +38,8 @@ public sealed class SignupErrorsTests
     {
         { "conflict", StatusCodes.Status409Conflict, SignupErrors.Taken },
         { "refused", StatusCodes.Status503ServiceUnavailable, SignupErrors.Unavailable },
-        { "left-behind", StatusCodes.Status503ServiceUnavailable, SignupErrors.Unavailable },
+        { "left-behind", StatusCodes.Status503ServiceUnavailable, SignupErrors.Unconfirmed },
+        { "timed-out", StatusCodes.Status503ServiceUnavailable, SignupErrors.Unreachable },
         { "unreachable", StatusCodes.Status503ServiceUnavailable, SignupErrors.Unreachable },
     };
 
@@ -96,6 +97,7 @@ public sealed class SignupErrorsTests
         "conflict" => KeycloakAdminException.Refused("create-user", HttpStatusCode.Conflict, RawBody),
         "refused" => KeycloakAdminException.Refused("create-user", HttpStatusCode.BadRequest, RawBody),
         "left-behind" => KeycloakUserLeftBehindException.For("kc-user-9", KeycloakAdminException.Refused("grant-roles", HttpStatusCode.InternalServerError, RawBody)),
+        "timed-out" => new Polly.Timeout.TimeoutRejectedException(),
         _ => new HttpRequestException("Connection refused (kc.internal:8443) " + RawBody),
     };
 
