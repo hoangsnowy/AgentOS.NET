@@ -40,7 +40,6 @@ public sealed partial class ProjectOrchestrator
         if (!TicketAnswers.Applies(mode, enabled)) { return false; }
         var free = limits.MaxParallel - sessions.Count(s => s.Status == "Running");
         if (free <= 0) { return false; }
-        if (!sp.GetRequiredService<ISourceProviderResolver>().TryResolve(board.Kind, out var provider) || provider is null) { return false; }
         var agentDecides = AutopilotSettings.AgentDecides((await settings.GetAsync(AutopilotSettings.DecidedByKey, tenant, ct).ConfigureAwait(false)).Value);
         var openTickets = tickets.Where(t => !string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase))
             .Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
@@ -57,16 +56,7 @@ public sealed partial class ProjectOrchestrator
                 await sessionsRepo.MarkTicketAnswerForTenantAsync(tenant, s.Id, DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
                 continue;
             }
-            if (Ticket(board, pat, s) is not { } ticket) { continue; }
-            TicketContent content;
-            try
-            {
-                content = await provider.ReadTicketAsync(ticket.Repo, ticket.Issue, AnswerComments, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or Octokit.ApiException or InvalidOperationException or TaskCanceledException)
-            {
-                continue;   // best-effort: the next pass reads it again
-            }
+            if (Ticket(board, pat, s) is not { } ticket || await ReadTicketAsync(board, pat, s, sp, ct).ConfigureAwait(false) is not { } content) { continue; }
             var decision = TicketAnswers.Decide(mode, enabled, agentDecides, s.BlockedAtUtc, s.TicketAnswerAtUtc, s.CreatedAtUtc, content.Comments);
             if (decision is not { Outcome: TicketAnswerOutcome.Resume, AnsweredAt: { } answeredAt }) { continue; }
 
@@ -93,6 +83,26 @@ public sealed partial class ProjectOrchestrator
             }
         }
         return resumed;
+    }
+
+    // A task's ticket with its newest comments, from wherever the board keeps its tickets. Null when it can't be read now: the next
+    // pass reads it again.
+    private static async Task<TicketContent?> ReadTicketAsync(WorkspaceEntity board, string pat, RemoteSessionEntity session, IServiceProvider sp, CancellationToken ct)
+    {
+        if (Ticket(board, pat, session) is not { } ticket
+            || !sp.GetRequiredService<ISourceProviderResolver>().TryResolve(board.Kind, out var provider) || provider is null)
+        {
+            return null;
+        }
+        try
+        {
+            return await provider.ReadTicketAsync(ticket.Repo, ticket.Issue, AnswerComments, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested
+            && ex is System.Net.Http.HttpRequestException or Octokit.ApiException or InvalidOperationException or TaskCanceledException)
+        {
+            return null;
+        }
     }
 
     // A pull request to continue on — what Board's "Ask for changes" needs too.

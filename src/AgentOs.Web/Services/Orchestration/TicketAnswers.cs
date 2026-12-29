@@ -103,17 +103,8 @@ public static class TicketAnswers
         ArgumentNullException.ThrowIfNull(answers);
         var parts = answers.Select(c => $"— {SafeLogin(c.Author)} on {c.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC:\n"
             + Clip(c.Body.Trim(), TicketDiscussion.MaxCommentChars)).ToList();
-        // Newest kept first when the budget runs out.
-        var kept = new List<string>();
-        var used = 0;
-        for (var i = parts.Count - 1; i >= 0; i--)
-        {
-            if (kept.Count > 0 && used + parts[i].Length + 2 > MaxRequestChars) { break; }
-            kept.Add(parts[i]);
-            used += parts[i].Length + 2;
-        }
-        kept.Reverse();
-        var sb = new StringBuilder(used + 400);
+        var kept = NewestWithin(parts, MaxRequestChars);
+        var sb = new StringBuilder(kept.Sum(k => k.Length + 2) + 400);
         sb.Append(answers.Count == 1
             ? "The project's maintainer answered on the ticket:\n\n"
             : "The project's maintainer answered on the ticket (oldest first, newest last):\n\n");
@@ -125,6 +116,22 @@ public static class TicketAnswers
         sb.Append("\n\nContinue on the same branch and pull request. Do what the answer says — where answers differ, the newest one wins — "
             + "and say in the pull request what you changed because of it.");
         return sb.ToString();
+    }
+
+    /// <summary>The newest of <paramref name="parts"/> (oldest first, as they come back) that fit <paramref name="maxChars"/>
+    /// together; the newest one always stays.</summary>
+    internal static List<string> NewestWithin(IReadOnlyList<string> parts, int maxChars)
+    {
+        var kept = new List<string>();
+        var used = 0;
+        for (var i = parts.Count - 1; i >= 0; i--)
+        {
+            if (kept.Count > 0 && used + parts[i].Length + 2 > maxChars) { break; }
+            kept.Add(parts[i]);
+            used += parts[i].Length + 2;
+        }
+        kept.Reverse();
+        return kept;
     }
 
     // A login as GitHub allows it (letters, digits, '-'), at most 40 characters.

@@ -264,24 +264,6 @@ public sealed partial class GitHubPrCreationService : IPrCreationService
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<TicketComment>> ListCommentsAsync(WorkspaceDescriptor workspace, int number, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(workspace);
-        if (workspace.Kind != SourceProviderKind.GitHub || number <= 0) { return []; }
-        try
-        {
-            var client = _clients(workspace.AccessToken, workspace.Host);
-            var comments = await client.Issue.Comment.GetAllForIssue(workspace.Owner, workspace.Repo, number).ConfigureAwait(false);
-            return comments.Select(c => new TicketComment(c.User?.Login ?? "", c.Body ?? "", c.CreatedAt)).OrderBy(c => c.CreatedAt).ToList();
-        }
-        catch (Exception ex) when (ex is ApiException or System.Net.Http.HttpRequestException or TaskCanceledException)
-        {
-            _logger.LogWarning(ex, "Reading comments failed on {Owner}/{Repo}#{Number}", workspace.Owner, workspace.Repo, number);
-            return [];
-        }
-    }
-
-    /// <inheritdoc />
     public async Task<IReadOnlyList<string>?> ListChangedFilesAsync(WorkspaceDescriptor workspace, int number, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(workspace);

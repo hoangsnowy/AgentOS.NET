@@ -1,7 +1,7 @@
-// A person's reply to the Autopilot Orchestrator's question, read back from the ticket's comments. AgentOS.NET signs
-// what it posts (a "<sub>…AgentOS.NET…</sub>" line); a reply is any unsigned comment after the latest signed one, as
-// long as a question was asked. Once AgentOS acts on it, it posts a signed acknowledgement — so the same reply never
-// buys a second retry, and a failed attempt leads to a new question rather than a loop.
+// A maintainer's reply to the Autopilot Orchestrator's question, read back from the ticket's comments. TicketDiscussion says
+// which comments are AgentOS.NET's own (their signature) and whose word counts: only a maintainer decides, so what anybody
+// else writes under the question is no answer. Once AgentOS acts on a reply it posts a signed acknowledgement — so the same
+// reply never buys a second retry, and a failed attempt leads to a new question rather than a loop.
 
 using System;
 using System.Collections.Generic;
@@ -10,35 +10,37 @@ using AgentOs.Domain.Workspaces;
 
 namespace AgentOs.Web.Services.Orchestration;
 
-/// <summary>Reads a person's answer to the Orchestrator's question from a ticket's comments.</summary>
+/// <summary>Reads a maintainer's answer to the Orchestrator's question from a ticket's comments.</summary>
 public static class PersonAnswers
 {
-    /// <summary>The heading every Orchestrator question starts with.</summary>
-    public const string QuestionMarker = "AgentOS.NET needs you";
-
     private const int MaxAnswerChars = 2_000;
 
-    /// <summary>True for a comment AgentOS.NET posted (it carries the signature line).</summary>
-    public static bool IsAgentOs(string body) =>
-        body.Contains("<sub>", StringComparison.Ordinal) && body.Contains("AgentOS.NET", StringComparison.Ordinal);
-
-    /// <summary>The person's reply to the latest question, or null when there is none (yet).</summary>
-    public static string? Latest(IReadOnlyList<TicketComment> comments)
+    /// <summary>The maintainers' reply to the latest question, or null when there is none (yet).</summary>
+    /// <param name="comments">The ticket's comments.</param>
+    /// <param name="actedOnToo">Count a reply AgentOS.NET acknowledged as well: for a task that still waits with its question,
+    /// because the run that reply started never took place (a plan limit, a computer that went away, a restart).</param>
+    public static string? Latest(IReadOnlyList<TicketDiscussionComment> comments, bool actedOnToo = false)
     {
         ArgumentNullException.ThrowIfNull(comments);
         var ordered = comments.OrderBy(c => c.CreatedAt).ToList();
-        var lastSigned = ordered.FindLastIndex(c => IsAgentOs(c.Body));
-        if (lastSigned < 0) { return null; }
-        // The reply must answer a question: the latest question comes no later than the latest signed comment, and
-        // nothing AgentOS posted after it consumed the answer.
-        var lastQuestion = ordered.FindLastIndex(c => IsAgentOs(c.Body) && c.Body.Contains(QuestionMarker, StringComparison.Ordinal));
-        if (lastQuestion < 0 || lastQuestion != lastSigned) { return null; }
-        var replies = ordered.Skip(lastSigned + 1).Where(c => !IsAgentOs(c.Body) && !string.IsNullOrWhiteSpace(c.Body))
-            .Select(c => c.Body.Trim()).ToList();
+        var question = ordered.FindLastIndex(c => TicketDiscussion.IsAgentOsQuestion(c.Body));
+        if (question < 0 || (!actedOnToo && IsActedOn(ordered, question))) { return null; }
+        var replies = ordered.Skip(question + 1).Where(c => c.Role == TicketCommentRole.Maintainer).Select(c => c.Body.Trim()).ToList();
         if (replies.Count == 0) { return null; }
-        var text = string.Join("\n\n", replies);
+        var text = string.Join("\n\n", TicketAnswers.NewestWithin(replies, MaxAnswerChars));
         return text.Length <= MaxAnswerChars ? text : text[..MaxAnswerChars];
     }
+
+    /// <summary>True when AgentOS.NET wrote on the ticket after its latest question: the reply to it was used.</summary>
+    public static bool IsActedOn(IReadOnlyList<TicketDiscussionComment> comments)
+    {
+        ArgumentNullException.ThrowIfNull(comments);
+        var ordered = comments.OrderBy(c => c.CreatedAt).ToList();
+        return IsActedOn(ordered, ordered.FindLastIndex(c => TicketDiscussion.IsAgentOsQuestion(c.Body)));
+    }
+
+    private static bool IsActedOn(List<TicketDiscussionComment> ordered, int question) =>
+        question >= 0 && ordered.FindLastIndex(c => TicketDiscussion.IsAgentOsComment(c.Body)) > question;
 
     /// <summary>The signed acknowledgement posted when AgentOS acts on a reply.</summary>
     public static string Acknowledgement(string action) =>

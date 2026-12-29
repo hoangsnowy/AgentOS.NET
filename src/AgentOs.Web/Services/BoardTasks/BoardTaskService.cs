@@ -141,7 +141,8 @@ public sealed class BoardTaskService(
             failed.Error = null;
         }
 
-        var change = string.IsNullOrWhiteSpace(changeRequest) ? null : changeRequest.Trim();
+        var change = string.IsNullOrWhiteSpace(changeRequest) ? null
+            : AgentOs.Web.Services.Orchestration.OpenQuestion.WithContext(changeRequest.Trim(), children.Select(c => c.Error).FirstOrDefault(e => AgentOs.Web.Services.Orchestration.OpenQuestion.In(e) is not null));
         // Delivery metrics: every change sent back to the Coding agent is one more fix round of this task.
         if (change is not null) { await sessions.IncrementFixRoundsForTenantAsync(tenantId, session.Id, ct).ConfigureAwait(false); }
         if (change is not null)

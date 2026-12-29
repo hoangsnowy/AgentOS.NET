@@ -899,6 +899,7 @@ else if (_tab == Tab.Sessions)
                                 @* Failure card: what happened in one line, what to do, ONE action; the raw text under Details. *@
                                 <div class="board-failure" role="status" data-kind="@why.Kind">
                                     <strong>@why.Headline</strong>
+                                    @if (why.Question is { } question) { <span>@question</span> }
                                     <span class="muted">@why.Advice</span>
                                     <div class="board-failure-actions">
                                         <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Primary"

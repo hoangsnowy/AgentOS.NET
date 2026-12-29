@@ -1,9 +1,11 @@
 // Autopilot's decision step. By default the Orchestrator agent decides (Settings › Autopilot › Decided by): it gets the
 // board's whole state and every legal move the rules allow — uncapped — picks the moves and their order, retries stuck
-// tasks with guidance and asks a person precise questions. The rules stay the guardrail: only legal moves can be
+// tasks with guidance and asks a person precise questions — also about a task that isn't stuck yet, when no agent can fix
+// what was found. The task then waits (Blocked, with the question) until a maintainer answers on the ticket, and the
+// answer comes back to the agent. The rules stay the guardrail: only legal moves can be
 // picked, AutopilotPlanner.WithinCaps applies the slot caps to its picks, and retries are bounded per task (Settings ›
-// Autopilot: fix rounds + Orchestrator retries, against the task's persisted fix rounds). The agent
-// is asked only when the board changed; when it can't answer (no computer, timeout), that pass follows the rules.
+// Autopilot: fix rounds + Orchestrator retries, against the task's persisted fix rounds). The agent is asked only when the
+// board changed and there is something to choose; when it can't answer (no computer, timeout), that pass follows the rules.
 
 using System;
 using System.Collections.Concurrent;
@@ -32,11 +34,21 @@ public sealed partial class ProjectOrchestrator
     internal static int RetriesLeft(int fixRounds, AutopilotLimits limits) =>
         Math.Clamp(limits.MaxFixRounds + limits.MaxAgentRetries - fixRounds, 0, limits.MaxAgentRetries);
 
-    private readonly ConcurrentDictionary<Guid, string> _lastSignature = new();
+    // What the agent last decided on, by board.
+    private readonly ConcurrentDictionary<Guid, Picture> _lastPicture = new();
+    private const int MaxSamePicture = 3;
     private readonly ConcurrentDictionary<Guid, string> _asked = new();
     private readonly ConcurrentDictionary<Guid, bool> _agentDown = new();
 
-    private async Task<IReadOnlyList<AutopilotAction>> DecideAsync(WorkspaceEntity board, AutopilotMode mode, string member, string pat,
+    /// <summary>The board as the Orchestrator agent decided on it. When its answer started nothing the picture is settled: the same one
+    /// gets the same answer, so it isn't asked again. When it did start something, the same picture only comes back because that never
+    /// took place (a plan limit, a computer that went away), and the agent chooses again — a few times in a row at most.</summary>
+    private sealed record Picture(string Signature, bool Settled, int Times);
+
+    /// <summary>What a pass does next, and the picture the agent decided on (none when it wasn't asked).</summary>
+    private sealed record Decided(IReadOnlyList<AutopilotAction> Actions, Picture? Picture = null);
+
+    private async Task<Decided> DecideAsync(WorkspaceEntity board, AutopilotMode mode, string member, string pat,
         IReadOnlyList<BoardTicket> tickets, IReadOnlyList<PlanTicket> planTickets, IReadOnlyList<PlanTask> planTasks,
         IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, bool canTest, bool canStart,
         Func<RemoteSessionEntity, bool> canCode, AutopilotLimits limits, IServiceProvider sp, CancellationToken ct)
@@ -46,9 +58,7 @@ public sealed partial class ProjectOrchestrator
         // The agent answers on the board member's computer: without it, the rules decide.
         if (!AutopilotSettings.AgentDecides(decidedBy.Value) || !canTest || !canStart)
         {
-            // A move that ran into the missing computer left the board as it was: the agent is asked again once it is back.
-            if (!canStart) { _lastSignature.TryRemove(board.Id, out _); }
-            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart);
+            return new(AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart));
         }
 
         var candidates = AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits.Uncapped, canStart);
@@ -63,24 +73,32 @@ public sealed partial class ProjectOrchestrator
         // A task an approval gate stopped (rejected, nobody can approve) or holds at its plan is never retried around it.
         var held = _planHeld.GetValueOrDefault(board.Id) ?? new HashSet<Guid>();
         var gated = candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => n.FromApproval).Select(n => n.SessionId).Concat(held).ToHashSet();
-        var stuck = (await WithAnswersAsync(StuckTasks(tickets, planTickets, sessions.Where(canCode).ToList(), repos, candidates, limits), board, pat, sessions, sp, ct).ConfigureAwait(false))
+        var acknowledged = new HashSet<Guid>();
+        var stuck = (await WithAnswersAsync(StuckTasks(tickets, planTickets, sessions.Where(canCode).ToList(), repos, candidates, limits), acknowledged, board, pat, sessions, repos, sp, ct).ConfigureAwait(false))
             .Where(s => !gated.Contains(s.SessionId)).ToList();
         var moves = candidates.Where(a => a is not AutopilotAction.NeedsPerson and not AutopilotAction.ResumeTask and not AutopilotAction.RequestApproval)
             .Select((a, i) => (Id: "M" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), Action: a)).ToList();
         var epics = await EpicsAsync(board, tenant, pat, tickets, sp, ct).ConfigureAwait(false);
-        if (moves.Count == 0 && stuck.Count == 0 && epics.Count == 0) { return AutopilotPlanner.WithinCaps(resumes, running, testing, limits); }
-
         var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count(AutopilotPlanner.TakesSlot));
+        if (stuck.Count == 0 && epics.Count == 0 && !moves.Exists(m => HasAChoice(m.Action, freeSlots)))
+        {
+            _lastPicture.TryRemove(board.Id, out _);
+            return new(AutopilotPlanner.WithinCaps(resumes, running, testing, limits));
+        }
+        var comments = await NewCommentsAsync(moves.Select(m => m.Action).OfType<AutopilotAction.FixChecks>(), board, pat, sessions, repos, sp, ct).ConfigureAwait(false);
+        string CommentsOn(AutopilotAction a) => a is AutopilotAction.FixChecks f ? comments.GetValueOrDefault(f.SessionId, "") : "";
         // Ask only when something changed: the same picture gets the same answer (and costs the member's quota).
-        var signature = Signature(moves.Select(m => m.Action.Why), stuck.Select(s => $"{s.IssueNumber}:{s.Situation}:{s.RetriesLeft}:{s.PersonAnswer}")
+        var signature = Signature(moves.Select(m => m.Action.Why + CommentsOn(m.Action)), stuck.Select(s => $"{s.IssueNumber}:{s.Situation}:{s.RetriesLeft}:{s.PersonAnswer}")
             .Concat(epics.Select(e => $"epic {e.IssueNumber}"))
             .Concat(tickets.Where(t => string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase)).Select(t => $"closed {t.Number}")), freeSlots);
-        if (_lastSignature.TryGetValue(board.Id, out var last) && last == signature) { return AutopilotPlanner.WithinCaps(resumes, running, testing, limits); }
+        var last = _lastPicture.GetValueOrDefault(board.Id);
+        var seen = last?.Signature == signature ? last.Times : 0;
+        if (seen >= MaxSamePicture || (seen > 0 && last is { Settled: true })) { return new(AutopilotPlanner.WithinCaps(resumes, running, testing, limits)); }
 
         var recent = (await log.RecentAsync(tenant, board.Id, 12).ConfigureAwait(false)).Select(e => e.Text).ToList();
         var brief = new OrchestratorBrief(board.Id, tenant, member, board.Name, mode.ToString(),
             Snapshot(tickets, planTickets, planTasks, sessions),
-            moves.Select(m => new OrchestratorMove(m.Id, KindOf(m.Action), IssueOf(m.Action), m.Action.Why)).ToList(),
+            moves.Select(m => new OrchestratorMove(m.Id, KindOf(m.Action), IssueOf(m.Action), m.Action.Why) { MaintainerComments = CommentsOn(m.Action) }).ToList(),
             stuck, freeSlots, recent) { Epics = epics };
         // Metrics first: the decision's LLM call is an agent run in Insights like every other agent's.
         OrchestratorDecision decision;
@@ -93,20 +111,21 @@ public sealed partial class ProjectOrchestrator
         if (!decision.Ran)
         {
             // The member's plan hit its limit while the agent decided: the pass waits (StepAsync logs it), no fallback.
-            if (planLimits.Current(tenant, member) is not null) { return []; }
+            if (planLimits.Current(tenant, member) is not null) { return new([]); }
             if (_agentDown.TryAdd(board.Id, true))
             {
                 log.Add(tenant, board.Id, $"The Orchestrator agent couldn't decide ({decision.Error}) — following the rules until it can.");
             }
-            return AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart);
+            return new(AutopilotPlanner.Decide(mode, planTickets, planTasks, canTest, limits, canStart));
         }
         _agentDown.TryRemove(board.Id, out _);
-        _lastSignature[board.Id] = signature;
         if (!string.IsNullOrWhiteSpace(decision.Reasoning)) { log.Add(tenant, board.Id, "Orchestrator: " + decision.Reasoning); }
 
         var byId = moves.ToDictionary(m => m.Id, m => m.Action, StringComparer.Ordinal);
         var picked = AutopilotPlanner.WithinCaps(resumes.Concat(decision.MoveIds.Select(id => byId[id])), running, testing, limits).ToList();
-        running += picked.Count(AutopilotPlanner.TakesSlot);
+        var starts = picked.Count(AutopilotPlanner.TakesSlot);
+        running += starts;
+        var settled = starts == 0;
 
         // Stuck tasks: retried with the agent's guidance (bounded), asked about, or — when it did neither — marked for a
         // person the way the rules would.
@@ -118,17 +137,18 @@ public sealed partial class ProjectOrchestrator
             // Its computer went away while the agent decided: nothing starts, the person's answer stays unread, and it is asked again.
             if (!canCode(sessions.First(s => s.Id == task.SessionId)))
             {
-                _lastSignature.TryRemove(board.Id, out _);
+                settled = false;
                 continue;
             }
             // A guided retry is a change request: it counts as one more (persisted) fix round of the task.
             var started = await tasks.StartAsync(tenant, task.SessionId, changeRequest: retry.Guidance, ct: ct).ConfigureAwait(false);
             if (started != TaskStart.Started) { continue; }
+            settled = false;
             retried.Add(task.IssueNumber);
             running++;
             log.Add(tenant, board.Id, $"Orchestrator started #{task.IssueNumber} again with guidance: {Short(retry.Guidance)}");
             // The reply is used up: a signed acknowledgement after it, so a failed attempt leads to a new question.
-            if (task.PersonAnswer is not null)
+            if (task.PersonAnswer is not null && !acknowledged.Contains(task.SessionId))
             {
                 await CommentOnTicketAsync(board, pat, sessions.First(s => s.Id == task.SessionId),
                     PersonAnswers.Acknowledgement("trying again with your answer."), sp, ct).ConfigureAwait(false);
@@ -170,15 +190,22 @@ public sealed partial class ProjectOrchestrator
         }
         foreach (var question in decision.Questions)
         {
-            var task = stuck.First(s => s.IssueNumber == question.IssueNumber);
-            if (_asked.TryGetValue(task.SessionId, out var asked) && asked == question.Question) { continue; }
-            await AskAsync(board, pat, sessions.First(s => s.Id == task.SessionId), question.Question, sp, ct).ConfigureAwait(false);
-            _asked[task.SessionId] = question.Question;
-            log.Add(tenant, board.Id, $"Asked you about #{task.IssueNumber}: {question.Question}");
+            var fix = moves.Select(m => m.Action).OfType<AutopilotAction.FixChecks>().FirstOrDefault(f => f.IssueNumber == question.IssueNumber);
+            var task = stuck.Find(s => s.IssueNumber == question.IssueNumber);
+            if ((fix?.SessionId ?? task?.SessionId) is not { } about) { continue; }
+            // The task waits with the question from here on (ExecuteAsync). One that couldn't finish has no change to hold: only
+            // this process knows that it was asked about.
+            if (sessions.First(s => s.Id == about).Status == "Failed")
+            {
+                if (_asked.TryGetValue(about, out var asked) && asked == question.Question) { continue; }
+                _asked[about] = question.Question;
+            }
+            picked.Add(new AutopilotAction.NeedsPerson(about, question.IssueNumber, fix?.Report ?? task!.Situation,
+                $"Asked you about #{question.IssueNumber}: {question.Question}") { Question = question.Question });
         }
         var handled = retried.Concat(decision.Questions.Select(q => q.IssueNumber)).ToHashSet();
         picked.AddRange(candidates.OfType<AutopilotAction.NeedsPerson>().Where(n => !handled.Contains(n.IssueNumber) && !away.Contains(n.SessionId)));
-        return picked;
+        return new(picked, new Picture(signature, settled, seen + 1));
     }
 
     /// <summary>The comment on a ticket the Orchestrator agent closes on its own (nobody was asked): its reason, and how to undo it.</summary>
@@ -222,21 +249,46 @@ public sealed partial class ProjectOrchestrator
         return epics;
     }
 
-    // Each stuck task's ticket is read for a person's reply to the agent's last question (one comments call per task).
-    private static async Task<List<OrchestratorStuckTask>> WithAnswersAsync(List<OrchestratorStuckTask> stuck, WorkspaceEntity board, string pat,
-        IReadOnlyList<RemoteSessionEntity> sessions, IServiceProvider sp, CancellationToken ct)
+    // False for a move no slot is free for. A fix is the exception: the agent may ask a person about it instead, and the sooner
+    // they know the better.
+    private static bool HasAChoice(AutopilotAction move, int freeSlots) =>
+        freeSlots > 0 || !AutopilotPlanner.TakesSlot(move) || move is AutopilotAction.FixChecks;
+
+    // Each stuck task's ticket is read for a maintainer's reply to the agent's last question (one read per task). A task that waits
+    // with a question nobody answered yet is left out: there is nothing to decide about it, and it is never asked about twice.
+    private static async Task<List<OrchestratorStuckTask>> WithAnswersAsync(List<OrchestratorStuckTask> stuck, HashSet<Guid> acknowledged,
+        WorkspaceEntity board, string pat, IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IServiceProvider sp, CancellationToken ct)
     {
-        var prs = sp.GetRequiredService<IPrCreationService>();
-        for (var i = 0; i < stuck.Count; i++)
+        var offered = new List<OrchestratorStuckTask>(stuck.Count);
+        foreach (var task in stuck)
         {
-            var session = sessions.First(s => s.Id == stuck[i].SessionId);
-            if (Ticket(board, pat, session) is not { } ticket) { continue; }
-            var answer = PersonAnswers.Latest(await prs.ListCommentsAsync(ticket.Repo, ticket.Issue, ct).ConfigureAwait(false));
-            if (answer is null) { continue; }
-            // New information from a person is worth one more attempt even when the automatic ones are used up.
-            stuck[i] = stuck[i] with { PersonAnswer = answer, RetriesLeft = Math.Max(1, stuck[i].RetriesLeft) };
+            var waits = repos[task.SessionId].Any(r => OpenQuestion.In(r.Error) is not null);
+            var comments = (await ReadTicketAsync(board, pat, sessions.First(s => s.Id == task.SessionId), sp, ct).ConfigureAwait(false))?.Comments ?? [];
+            if (PersonAnswers.Latest(comments, actedOnToo: waits) is { } answer)
+            {
+                if (PersonAnswers.IsActedOn(comments)) { acknowledged.Add(task.SessionId); }
+                // New information from a person is worth one more attempt even when the automatic ones are used up.
+                offered.Add(task with { PersonAnswer = answer, RetriesLeft = Math.Max(1, task.RetriesLeft) });
+            }
+            else if (!waits) { offered.Add(task); }
         }
-        return stuck;
+        return offered;
+    }
+
+    // What the maintainers wrote on a task's ticket since its last coding run, for the tasks with findings (one read each): it
+    // may be just what was missing, and the findings alone don't say so.
+    private static async Task<Dictionary<Guid, string>> NewCommentsAsync(IEnumerable<AutopilotAction.FixChecks> fixes, WorkspaceEntity board, string pat,
+        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IServiceProvider sp, CancellationToken ct)
+    {
+        var found = new Dictionary<Guid, string>();
+        foreach (var session in fixes.Select(f => sessions.First(s => s.Id == f.SessionId)))
+        {
+            if (await ReadTicketAsync(board, pat, session, sp, ct).ConfigureAwait(false) is not { } ticket) { continue; }
+            var since = repos[session.Id].Max(r => r.CompletedAtUtc) ?? session.CreatedAtUtc;
+            var written = TicketDiscussion.MaintainerDigest([.. ticket.Comments.Where(c => c.CreatedAt > since)], 1_500);
+            if (written.Length > 0) { found[session.Id] = written; }
+        }
+        return found;
     }
 
     // The ticket's repo and number, when the task has a ticket.
@@ -245,13 +297,8 @@ public sealed partial class ProjectOrchestrator
             ? null
             : (BoardTaskService.RepoDescriptor(board, board.TenantId, session.RepoOwner, session.RepoName, session.RepoDefaultBranch ?? "main", pat), issue);
 
-    private static async Task CommentOnTicketAsync(WorkspaceEntity board, string pat, RemoteSessionEntity session, string body, IServiceProvider sp, CancellationToken ct)
-    {
-        if (Ticket(board, pat, session) is { } t)
-        {
-            await TicketWrites.CommentAsync(sp, board, t.Repo, t.Issue, body, ct).ConfigureAwait(false);
-        }
-    }
+    private static async Task<bool> CommentOnTicketAsync(WorkspaceEntity board, string pat, RemoteSessionEntity session, string body, IServiceProvider sp, CancellationToken ct) =>
+        Ticket(board, pat, session) is { } t && await TicketWrites.CommentAsync(sp, board, t.Repo, t.Issue, body, ct).ConfigureAwait(false);
 
     private static async Task<bool> CloseTicketAsync(WorkspaceEntity board, string pat, RemoteSessionEntity session, string comment, IServiceProvider sp, CancellationToken ct) =>
         Ticket(board, pat, session) is { } t
@@ -365,18 +412,10 @@ public sealed partial class ProjectOrchestrator
         return sb.ToString();
     }
 
-    // A question for a person goes on the ticket, where they will see it (and the Autopilot log says so).
-    private static async Task AskAsync(WorkspaceEntity board, string pat, RemoteSessionEntity session, string question, IServiceProvider sp, CancellationToken ct)
-    {
-        if (session.IssueNumber is not { } issue || string.IsNullOrWhiteSpace(session.RepoOwner) || string.IsNullOrWhiteSpace(session.RepoName)) { return; }
-        var repo = BoardTaskService.RepoDescriptor(board, board.TenantId, session.RepoOwner, session.RepoName, session.RepoDefaultBranch ?? "main", pat);
-        await TicketWrites.CommentAsync(sp, board, repo, issue, QuestionComment(question), ct).ConfigureAwait(false);
-    }
-
     /// <summary>The comment that asks a person a question on a ticket — signed, so the agents' view of the ticket's discussion
     /// (<see cref="TicketDiscussion"/>) keeps it only as context for the answer, never as a person's word.</summary>
     internal static string QuestionComment(string question) =>
-        $"{TicketDiscussion.QuestionHeading}\n\n{question}\n\n<sub>Asked by the AgentOS.NET Orchestrator agent. Answer here or in the task, then press Try again.</sub>\n";
+        $"{TicketDiscussion.QuestionHeading}\n\n{question}\n\n<sub>Asked by the AgentOS.NET Orchestrator agent. A maintainer can answer here or on Board › Tasks; Autopilot goes on with the answer.</sub>\n";
 
     /// <summary>The comment on an earlier attempt's pull request that a newer one replaces.</summary>
     internal static string SupersededComment(int newerPr, int issue) =>
@@ -393,7 +432,7 @@ public sealed partial class ProjectOrchestrator
     {
         AutopilotAction.StartTicket => "start",
         AutopilotAction.ResumeTask => "resume",
-        AutopilotAction.FixChecks => "fix",
+        AutopilotAction.FixChecks => OrchestratorMove.Fix,
         AutopilotAction.RunReview => "review",
         AutopilotAction.RunTests => "test",
         AutopilotAction.RunDesign => "design",

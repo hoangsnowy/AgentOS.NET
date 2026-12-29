@@ -28,7 +28,11 @@ public enum TaskFailureAction
 }
 
 /// <summary>The explained failure: a short headline, one sentence of what to do, and the action button.</summary>
-public sealed record TaskFailureInfo(string Kind, string Headline, string Advice, TaskFailureAction Action, string ActionLabel);
+public sealed record TaskFailureInfo(string Kind, string Headline, string Advice, TaskFailureAction Action, string ActionLabel)
+{
+    /// <summary>What the Orchestrator agent asks, when the task waits for the answer.</summary>
+    public string? Question { get; init; }
+}
 
 /// <summary>Maps a stored task/repo error to <see cref="TaskFailureInfo"/>.</summary>
 public static class TaskFailure
@@ -116,6 +120,12 @@ public static class TaskFailure
     public static TaskFailureInfo? Explain(string? error)
     {
         if (string.IsNullOrWhiteSpace(error)) { return null; }
+        // Before every other rule: the text after it is what was found, whatever that says.
+        if (Orchestration.OpenQuestion.In(error) is { } question)
+        {
+            return new TaskFailureInfo("needs-answer", "The AI has a question for you",
+                "Answer here or on the ticket, and Autopilot goes on with it.", TaskFailureAction.AskForChanges, "Answer") { Question = question };
+        }
         // The member's Claude/Codex plan said "not now" — nothing failed (the same detector Autopilot waits on).
         if (AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(error)) { return PlanLimit; }
         foreach (var r in Rules)

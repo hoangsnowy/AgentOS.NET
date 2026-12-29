@@ -17,7 +17,8 @@ public sealed class PersonAnswersTests
     private const string Question = "### ❓ AgentOS.NET needs you\n\nCan epic #1 be closed?\n\n<sub>Asked by the AgentOS.NET Orchestrator agent.</sub>";
     private const string Evidence = "### ✅ AgentOS.NET acceptance — passed\n\n<sub>Run by the AgentOS.NET Testing agent.</sub>";
 
-    private static TicketComment C(string body, int minutes) => new("hoangsnowy", body, T0.AddMinutes(minutes));
+    // AgentOS.NET posts with the owner's account, so its own comments carry the same author.
+    private static TicketDiscussionComment C(string body, int minutes, string association = "OWNER") => new("hoangsnowy", association, T0.AddMinutes(minutes), body);
 
     [Fact]
     public void Latest_NoQuestion_NoAnswer() =>
@@ -42,6 +43,40 @@ public sealed class PersonAnswersTests
     [Fact]
     public void Latest_OtherSignedCommentAfterTheQuestion_IsNotAQuestionToAnswer() =>
         PersonAnswers.Latest([C(Question, 1), C(Evidence, 2), C("ok", 3)]).ShouldBeNull();
+
+    // Anybody can write on a public repository, and the agent acts on an answer: it closes the ticket or sends the task back.
+    [Theory]
+    [InlineData("NONE")]
+    [InlineData("CONTRIBUTOR")]
+    [InlineData("")]
+    public void Latest_NotAMaintainer_IsNoAnswer(string association)
+    {
+        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2, association)]).ShouldBeNull();
+        PersonAnswers.Latest([C(Question, 1), C("No!", 2, association), C("Close it.", 3, "PROJECT_ADMIN")]).ShouldBe("Close it.");
+    }
+
+    [Fact]
+    public void Latest_AReplyThatQuotesTheQuestion_IsAnAnswer() =>
+        PersonAnswers.Latest([C(Question, 1), C("> " + Question.ReplaceLineEndings("\n> ") + "\n\nYes.", 2)]).ShouldNotBeNull().ShouldEndWith("Yes.");
+
+    [Fact]
+    public void Latest_MoreThanFits_KeepsTheNewestReply()
+    {
+        var answer = PersonAnswers.Latest([C(Question, 1), C(new string('a', 1_900), 2), C("In the end: " + new string('b', 1_000), 3)]);
+
+        answer.ShouldNotBeNull().ShouldStartWith("In the end: b");
+    }
+
+    // A task that still waits with its question although the reply was acknowledged: the run it started never took place.
+    [Fact]
+    public void Latest_ActedOnToo_FindsTheAcknowledgedReply()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Try once more", 2), C(PersonAnswers.Acknowledgement("trying again."), 3)];
+
+        PersonAnswers.Latest(comments, actedOnToo: true).ShouldBe("Try once more");
+        PersonAnswers.IsActedOn(comments).ShouldBeTrue();
+        PersonAnswers.IsActedOn(comments[..2]).ShouldBeFalse();
+    }
 
     [Theory]
     [InlineData("issue-42-ai-fix", 42)]

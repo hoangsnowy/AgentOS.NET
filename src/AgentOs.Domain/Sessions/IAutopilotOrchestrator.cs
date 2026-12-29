@@ -13,13 +13,22 @@ using System.Threading.Tasks;
 namespace AgentOs.Domain.Sessions;
 
 /// <summary>A move the rules allow this pass, with its id (<c>M1</c>…) and what it does.</summary>
-public sealed record OrchestratorMove(string Id, string Kind, int IssueNumber, string Description);
+public sealed record OrchestratorMove(string Id, string Kind, int IssueNumber, string Description)
+{
+    /// <summary>The <see cref="Kind"/> of a move that sends a task's open findings back to the Coding agent.</summary>
+    public const string Fix = "fix";
+
+    /// <summary>For a <see cref="Fix"/> move: what the ticket's maintainers wrote since the task's last coding run
+    /// (<see cref="AgentOs.Domain.Workspaces.TicketDiscussion.MaintainerDigest"/>) — it may be just what the findings ask for.
+    /// Empty when there is nothing new.</summary>
+    public string MaintainerComments { get; init; } = string.Empty;
+}
 
 /// <summary>A task that is stuck (couldn't finish, or out of automatic fix rounds) — the agent may retry it with
 /// guidance or ask a person a question about it.</summary>
 public sealed record OrchestratorStuckTask(Guid SessionId, int IssueNumber, string Title, string Situation, int RetriesLeft)
 {
-    /// <summary>A person's reply to the agent's last question on this ticket, when there is one — new information
+    /// <summary>A maintainer's reply to the agent's last question on this ticket, when there is one — new information
     /// that can justify one more retry, or closing the ticket when the person says so.</summary>
     public string? PersonAnswer { get; init; }
 }
@@ -37,7 +46,7 @@ public sealed record OrchestratorEpic(int IssueNumber, string Title, string Body
 /// <param name="Mode">Build or BuildAndMerge.</param>
 /// <param name="Snapshot">Plain-text picture of the board: tickets (state, labels, depends-on), tasks and their changes.</param>
 /// <param name="Moves">The legal moves this pass.</param>
-/// <param name="Stuck">Stuck tasks it may retry with guidance or ask about.</param>
+/// <param name="Stuck">Stuck tasks it may retry with guidance or ask about. One that waits for an answer isn't among them.</param>
 /// <param name="FreeSlots">Work slots free on the member's computer (start / fix / review / test take one each).</param>
 /// <param name="RecentDecisions">The newest Autopilot log lines, newest first.</param>
 public sealed record OrchestratorBrief(
@@ -59,7 +68,8 @@ public sealed record OrchestratorBrief(
 /// <summary>A stuck task to run again, with what to do differently.</summary>
 public sealed record OrchestratorRetry(int IssueNumber, string Guidance);
 
-/// <summary>A question for a person about a stuck task (posted on its ticket).</summary>
+/// <summary>A question for a person about a task that is stuck, or that no agent can fix without them. It is posted on the ticket
+/// and shown on the task, which waits for the answer.</summary>
 public sealed record OrchestratorQuestion(int IssueNumber, string Question);
 
 /// <summary>A ticket to close because a person's answer says it is done or no longer wanted.</summary>

@@ -269,6 +269,20 @@ is posted to GitHub — except when the answer replies to a question the Orchest
 decides, it acts on such a reply itself (it may close the ticket instead); with the fixed rules the reply resumes the task
 and gets the same signed acknowledgement the agent posts, so it is never read as a fresh answer again.
 
+**The Orchestrator agent asks when only a person can help.** A finding sometimes needs something no agent can supply: a
+decision, data, an account. The agent then doesn't send the task back to the Coding agent and doesn't wait for the automatic
+fix rounds to run out — it asks. The task becomes *Blocked* with the question, no fix round is used, Board › Tasks shows
+*The AI has a question for you* with the question and **Answer**, and the ticket gets the same question as a comment. Until
+there is an answer the agent isn't asked about that task again. An answer counts from the same people as any decision on a
+ticket (the repository's owner, members and collaborators, or the tracker project's administrators and members) and is read
+from wherever the board keeps its tickets (GitHub, Jira, Azure DevOps); what anybody else writes under the question changes
+nothing. The agent then has the task tried again with the answer, or closes the ticket when the answer says so; the Coding
+agent gets the answer together with the question and what was found. If that run never takes place (a plan limit, a computer
+that went away), the answer is used the next time. A maintainer's comment that is newer than the task's last coding run is
+shown to the agent with the findings, so it doesn't ask what is settled already. The agent is asked only when there is
+something to choose: with every work slot taken and only new tickets, reviews or tests waiting, Autopilot doesn't spend the
+member's plan on the question.
+
 **A run that ends without its reply** (`Autopilot:RecoverMissingReply`, on by default). A Board agent run on a member's
 computer sometimes ends without the JSON its prompt asks for — the CLI ran out of turns or context after doing real
 work (VNChess #102 lost a 20-minute migration that way). Instead of failing the run, the agent asks **once**, with its
