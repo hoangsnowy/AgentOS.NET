@@ -24,9 +24,15 @@
     --accent-hover: #2d77d6;
     --accent-active:#1f66c4;
     --accent-soft:  #dbe8fb;
+    --accent-fill:        #2b72d0;   /* under white text — the desktop's token */
+    --accent-fill-hover:  #2567bf;
+    --accent-fill-active: #1f5cac;
     --ok:           #2e9f63;
     --warn:         #c98a0a;
     --err:          #e01b24;
+    --err-text:     #b8141c;         /* ok / warn / err as text, also on their own tints */
+    --ok-text:      #1f7a48;
+    --warn-text:    #9a6700;
 
     --font:  "Inter", "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
     --mono:  "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
@@ -110,7 +116,7 @@ body, .login-pf body, .login-pf-page {
 /* ===== Card — ONE frosted card. Only .card-pf carries the glass; every inner KC wrapper is
    transparent (the nested box-in-box was the ugliness). ===== */
 .login-pf-page .card-pf {
-    background: rgba(255,255,255,.55);
+    background: rgba(255,255,255,.78);   /* small text on it needs 4.5:1 (same value as the desktop's .login-card) */
     backdrop-filter: blur(30px) saturate(150%) brightness(1.04);
     -webkit-backdrop-filter: blur(30px) saturate(150%) brightness(1.04);
     border: 1px solid rgba(255,255,255,.5);
@@ -254,7 +260,7 @@ button.pf-c-button.pf-m-block,
 #kc-login {
     width: 100%;
     padding: 8px 14px;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
     border: 0;
     border-radius: var(--r-3);
@@ -269,10 +275,10 @@ button.pf-c-button.pf-m-block,
 }
 input[type="submit"]:hover,
 button.pf-c-button.pf-m-primary:hover,
-#kc-login:hover { background: var(--accent-hover); }
+#kc-login:hover { background: var(--accent-fill-hover); }
 input[type="submit"]:active,
 button.pf-c-button.pf-m-primary:active,
-#kc-login:active { background: var(--accent-active); }
+#kc-login:active { background: var(--accent-fill-active); }
 input[type="submit"]:disabled,
 button.pf-c-button:disabled,
 #kc-login:disabled { opacity: .55; cursor: not-allowed; }
@@ -309,11 +315,11 @@ button.pf-c-button.pf-m-secondary:hover {
 #kc-info-wrapper { border-top: 1px solid rgba(15,23,42,.08); padding-top: 12px; margin-top: 16px; justify-content: center; }
 
 a, a:visited {
-    color: var(--accent);
+    color: var(--accent-active);
     text-decoration: none;
     font-weight: 500;
 }
-a:hover { color: var(--accent-hover); text-decoration: underline; }
+a:hover { color: var(--accent-fill-active); text-decoration: underline; }
 a:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 2px; }
 
 /* "Remember me" checkbox row */
@@ -339,17 +345,17 @@ a:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 2
 }
 .alert-success, .pf-m-success {
     background: color-mix(in srgb, var(--ok) 10%, transparent);
-    color: var(--ok);
+    color: var(--ok-text);
     border-color: color-mix(in srgb, var(--ok) 40%, transparent);
 }
 .alert-warning, .pf-m-warning {
     background: color-mix(in srgb, var(--warn) 10%, transparent);
-    color: var(--warn);
+    color: var(--warn-text);
     border-color: color-mix(in srgb, var(--warn) 40%, transparent);
 }
 .alert-error, .alert-danger, .pf-m-danger {
     background: color-mix(in srgb, var(--err) 10%, transparent);
-    color: var(--err);
+    color: var(--err-text);
     border-color: color-mix(in srgb, var(--err) 40%, transparent);
 }
 .alert-info, .pf-m-info {
@@ -367,7 +373,7 @@ a:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 2
 }
 .has-error .help-block,
 .has-error .pf-c-form__helper-text {
-    color: var(--err);
+    color: var(--err-text);
     font-size: 11.5px;
     margin-top: 4px;
 }
@@ -418,7 +424,7 @@ a:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 2
 
 /* ===== Required-asterisk on field labels ===== */
 label .required, .required {
-    color: var(--err);
+    color: var(--err-text);
     margin-left: 2px;
 }
 

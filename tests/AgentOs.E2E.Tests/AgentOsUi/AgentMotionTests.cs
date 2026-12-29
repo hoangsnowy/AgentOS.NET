@@ -48,6 +48,8 @@ public sealed class AgentMotionTests : IClassFixture<AgentOsPageFixture>
 
         await _fx.Page.Keyboard.PressAsync("Space");
         await Assertions.Expect(animations).ToBeCheckedAsync();
+        // The browser shows the checkbox checked before the desktop has stored it, and the next test opens the same profile.
+        await Assertions.Expect(_fx.Page.Locator("html")).ToHaveAttributeAsync("data-agent-motion", "on");
     }
 
     [Fact]
