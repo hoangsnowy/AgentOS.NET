@@ -153,7 +153,7 @@ public sealed class OpsMetricsTests
     }
 
     [Fact]
-    public async Task LlmCall_BadRequest_CountsBadRequestErrorTaggedWithAgentAndRethrows()
+    public async Task LlmCall_BadRequest_CountsBadRequestErrorTaggedWithAgent_AndSaysWhy()
     {
         // A 400 is non-retryable (no failover) — it must still be counted, under its own error.type.
         const string model = "ops-400-model";
@@ -166,8 +166,9 @@ public sealed class OpsMetricsTests
             new ApiKeyRouter(TimeProvider.System), SdkChatClients.IsRateLimited, _ => null, NullLogger.Instance,
             TimeSpan.FromMilliseconds(1), classifyError: SdkChatClients.Classify);
 
-        await Should.ThrowAsync<System.Net.Http.HttpRequestException>(
-            () => client.SendAsync(new LlmRequest("s", "u", model) { AgentRole = "Testing" }));
+        (await Should.ThrowAsync<LlmException>(
+            () => client.SendAsync(new LlmRequest("s", "u", model) { AgentRole = "Testing" })))
+            .InnerException.ShouldBeOfType<System.Net.Http.HttpRequestException>();
 
         var error = capture.Of(LlmTelemetry.Instruments.Errors).ShouldHaveSingleItem();
         error.Tag("error.type").ShouldBe(LlmTelemetry.ErrorTypes.BadRequest);
