@@ -141,16 +141,19 @@ public sealed class ScopedWriteGuardTests : IDisposable
     [InlineData("echo x > \"$AGENTOS_RUN_DIR/notes.txt\"")]
     public void CheckCommand_TheRunsTempFolderAndVariables_AreAllowed(string command) => Bash(command).ShouldBeNull();
 
-    [Fact]
-    public void CheckCommand_GitBashTmp_IsTheRunsTempFolder()
-    {
-        var verdict = Bash("dotnet test > /tmp/test.log 2>&1; tail -50 /tmp/test.log");
+    // /tmp is the computer's shared temp folder, on Windows too: one folder for all of the user's Git Bash programs, whatever
+    // TEMP the CLI has (GitBashTmpTests). The run's own is $TMPDIR, and the refusal says so.
+    [Theory]
+    [InlineData("dotnet test > /tmp/test.log 2>&1; tail -50 /tmp/test.log")]
+    [InlineData("mkdir -p /tmp/out")]
+    [InlineData("dotnet build -o /tmp/out")]
+    [InlineData("dotnet build -o:/tmp/out")]
+    [InlineData("rm -rf \"/tmp/cache\"")]
+    public void CheckCommand_Tmp_IsNotTheRunsTempFolder(string command) =>
+        Bash(command).ShouldNotBeNull(command).ShouldContain("$TMPDIR", customMessage: command);
 
-        // Windows: Git Bash's /tmp is the CLI's TEMP = the run's temp folder. Elsewhere /tmp is the shared one — outside
-        // the run (the CLI's TMPDIR is the run's temp folder).
-        if (OperatingSystem.IsWindows()) { verdict.ShouldBeNull(); }
-        else { verdict.ShouldNotBeNull(); }
-    }
+    [Fact]
+    public void CheckCommand_CdToTmp_IsBlocked() => Bash("cd /tmp && ls").ShouldNotBeNull();
 
     [Fact]
     public void CheckCommand_PowerShellEnvTemp_IsTheRunsTempFolder() =>

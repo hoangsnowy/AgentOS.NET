@@ -87,8 +87,8 @@ internal sealed class GuardContext
     {
         RunDir = Path.GetFullPath(ScopedWriteGuard.FromGitBash(runDir));
         TempDir = string.IsNullOrWhiteSpace(tempDir) ? null : Path.GetFullPath(ScopedWriteGuard.FromGitBash(tempDir));
-        // Not the shared /tmp off Windows: it is outside the run (the run's TMPDIR is its own temp folder). On Windows Git
-        // Bash's /tmp IS the CLI's TEMP, so Resolve maps it there.
+        // Not /tmp, on any system: it is the computer's shared temp folder, outside the run (the run's own is TMPDIR). On Windows
+        // that is Git Bash's /tmp — one folder for all of the user's Git Bash programs, not the CLI's TEMP (GitBashTmp.cs).
         Roots = TempDir is null ? [RunDir] : [RunDir, TempDir];
     }
 
@@ -326,7 +326,7 @@ internal static partial class ScopedWriteGuard
     {
         ArgumentNullException.ThrowIfNull(ctx);
         if (string.IsNullOrWhiteSpace(path)) { return null; }
-        if (Resolve(path, cwd, ctx.TempDir) is not { } full) { return $"'{path}' can't be resolved."; }
+        if (Resolve(path, cwd) is not { } full) { return $"'{path}' can't be resolved."; }
         if (WriteProblem(full, path, ctx) is { } problem) { return problem; }
         ctx.Written.Add(full);
         return null;
@@ -336,7 +336,12 @@ internal static partial class ScopedWriteGuard
     internal static string? WriteProblem(string full, string shown, GuardContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        if (!ctx.IsWritable(full)) { return $"'{shown}' is outside the run folder."; }
+        if (!ctx.IsWritable(full))
+        {
+            return ctx.TempDir is not null && SharedTmp().IsMatch(shown)
+                ? $"'{shown}' is in this computer's shared temp folder, not the run's: use \"$TMPDIR\" instead of /tmp."
+                : $"'{shown}' is outside the run folder.";
+        }
         if (!IsInside(full, ctx.RunDir)) { return null; }
         var relative = Path.GetRelativePath(ctx.RunDir, full).Replace('\\', '/');
         var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -456,7 +461,7 @@ internal static partial class ScopedWriteGuard
             return false;
         }
         var cwd = root.TryGetProperty("cwd", out var c) && c.ValueKind == JsonValueKind.String && c.GetString() is { Length: > 0 } dir ? dir : ctx.RunDir;
-        if (Resolve(path, cwd, ctx.TempDir) is not { } full) { return false; }
+        if (Resolve(path, cwd) is not { } full) { return false; }
         var segments = RelativeSegments(full, ctx.RunDir);
         var skills = SkillsAt(segments);
         if (skills < 0 || segments.Skip(skills + 1).Any(s => s.StartsWith('.'))) { return false; }
@@ -532,7 +537,7 @@ internal static partial class ScopedWriteGuard
         {
             if (target.Text.Length == 0 || NullTargets.Contains(target.Text)) { continue; }
             if (Expand(target, cwd, ctx) is not { } text) { return $"the redirection target '{target.Text}' is computed, so it can't be checked."; }
-            if (cwd is null || Resolve(text, cwd, ctx.TempDir) is not { } full) { return $"the redirection to '{target.Text}' can't be resolved."; }
+            if (cwd is null || Resolve(text, cwd) is not { } full) { return $"the redirection to '{target.Text}' can't be resolved."; }
             if (WriteProblem(full, target.Text, ctx) is { } problem) { return "the redirection is refused: " + problem; }
             if (ShellSkillWrite(full, target.Text, ctx) is { } skill) { return "the redirection is refused: " + skill; }
             ctx.Written.Add(full);
@@ -565,14 +570,14 @@ internal static partial class ScopedWriteGuard
         // have written: the same rule as a script given to an interpreter.
         var runsAPath = !programWord.Dynamic && !(powerShell && programWord.Quoted)
             && programWord.Text.IndexOfAny(['/', '\\']) >= 0 && cwd is not null
-            && Resolve(programWord.Text, cwd, ctx.TempDir) is { } programPath && ctx.IsWritable(programPath);
+            && Resolve(programWord.Text, cwd) is { } programPath && ctx.IsWritable(programPath);
 
         var guarded = runsAPath || IsGuarded(program, powerShell);
         if (!guarded) { return cwd is not null && !ctx.IsWritable(cwd) ? "it runs from a folder outside the run folder." : null; }
         if (cwd is null) { return "it runs after a 'cd' to a computed folder, so its paths can't be checked."; }
         if (!ctx.IsWritable(cwd)) { return "it runs from a folder outside the run folder."; }
         if (runsAPath && CheckScript(programWord.Text, programWord, cwd, ctx) is { } own) { return own; }
-        if (runsAPath && Resolve(programWord.Text, cwd, ctx.TempDir) is { } helper && IsCopyHelper(helper, ctx))
+        if (runsAPath && Resolve(programWord.Text, cwd) is { } helper && IsCopyHelper(helper, ctx))
         {
             return CheckCopyIn(args, cwd, ctx);
         }
@@ -658,7 +663,7 @@ internal static partial class ScopedWriteGuard
             (state.Previous, state.Here, state.PreviousKnown) = (cwd, null, true); // computed: later writes can't be checked
             return null;
         }
-        if (cwd is null || Resolve(text, cwd, ctx.TempDir) is not { } dir || !ctx.IsWritable(dir))
+        if (cwd is null || Resolve(text, cwd) is not { } dir || !ctx.IsWritable(dir))
         {
             return $"'{program} {target.Text}' leaves the run folder.";
         }
@@ -671,7 +676,7 @@ internal static partial class ScopedWriteGuard
         foreach (var p in paths)
         {
             if (Expand(p, cwd, ctx) is not { } text) { return $"'{what}' gets a computed path ('{p.Text}'), so it can't be checked."; }
-            if (Resolve(text, cwd, ctx.TempDir) is not { } full) { return $"'{what} {p.Text}': the path can't be resolved."; }
+            if (Resolve(text, cwd) is not { } full) { return $"'{what} {p.Text}': the path can't be resolved."; }
             if (WriteProblem(full, p.Text, ctx) is { } problem) { return $"'{what} {p.Text}' is refused: " + problem; }
             if (record && ShellSkillWrite(full, p.Text, ctx) is { } skill) { return $"'{what} {p.Text}' is refused: " + skill; }
             if (record) { ctx.Written.Add(full); }
@@ -784,7 +789,7 @@ internal static partial class ScopedWriteGuard
                 ShellWords.Word? value = eq > 0 ? args[i] with { Text = text[(eq + 1)..] } : i + 1 < args.Count ? args[++i] : null;
                 if (value is null) { return $"'git {text}' without a folder."; }
                 if (CheckPaths("git " + name, [value], gitCwd, ctx, record: false) is { } reason) { return reason; }
-                if (name == "-C" && Expand(value, gitCwd, ctx) is { } dir) { gitCwd = Resolve(dir, gitCwd, ctx.TempDir) ?? gitCwd; }
+                if (name == "-C" && Expand(value, gitCwd, ctx) is { } dir) { gitCwd = Resolve(dir, gitCwd) ?? gitCwd; }
             }
             else if (eq < 0 && GitGlobalWithValue.Contains(name)) { i++; }
             i++;
@@ -913,7 +918,7 @@ internal static partial class ScopedWriteGuard
                     if (Next() is { } list) { argList.AddRange(SplitArgumentList(list)); }
                     break;
                 case "-workingdirectory":
-                    if (Next() is not { } wd || Expand(wd, cwd, ctx) is not { } wdText || Resolve(wdText, cwd, ctx.TempDir) is not { } wdFull || !ctx.IsWritable(wdFull))
+                    if (Next() is not { } wd || Expand(wd, cwd, ctx) is not { } wdText || Resolve(wdText, cwd) is not { } wdFull || !ctx.IsWritable(wdFull))
                     {
                         return "Start-Process runs from a folder outside the run folder.";
                     }
@@ -1217,7 +1222,7 @@ internal static partial class ScopedWriteGuard
             }
             // `sh script.sh`; the runner's copy-in helper also gets its arguments checked.
             if (CheckScript(program, args[i], cwd, ctx) is { } script) { return script; }
-            return Expand(args[i], cwd, ctx) is { } helperText && Resolve(helperText, cwd, ctx.TempDir) is { } helper && IsCopyHelper(helper, ctx)
+            return Expand(args[i], cwd, ctx) is { } helperText && Resolve(helperText, cwd) is { } helper && IsCopyHelper(helper, ctx)
                 ? CheckCopyIn(args.Skip(i + 1).ToList(), cwd, ctx)
                 : null;
         }
@@ -1254,7 +1259,7 @@ internal static partial class ScopedWriteGuard
             {
                 if (i + 1 >= args.Count) { return null; }
                 var wd = args[++i];
-                if (Expand(wd, cwd, ctx) is not { } wdText || Resolve(wdText, cwd, ctx.TempDir) is not { } full || !ctx.IsWritable(full))
+                if (Expand(wd, cwd, ctx) is not { } wdText || Resolve(wdText, cwd) is not { } full || !ctx.IsWritable(full))
                 {
                     return $"'pwsh -WorkingDirectory {wd.Text}' leaves the run folder.";
                 }
@@ -1300,7 +1305,7 @@ internal static partial class ScopedWriteGuard
     private static string? CheckScript(string program, ShellWords.Word script, string cwd, GuardContext ctx)
     {
         if (Expand(script, cwd, ctx) is not { } text) { return $"'{program}' runs a computed script path ('{script.Text}')."; }
-        if (Resolve(text, cwd, ctx.TempDir) is not { } full) { return $"'{program} {script.Text}': the path can't be resolved."; }
+        if (Resolve(text, cwd) is not { } full) { return $"'{program} {script.Text}': the path can't be resolved."; }
         if (!ctx.IsWritable(full)) { return $"'{program} {script.Text}' runs a script outside the run folder."; }
         if (IsCopyHelper(full, ctx)) { return null; }
         return ctx.ScriptStateOf(full) switch
@@ -1413,15 +1418,13 @@ internal static partial class ScopedWriteGuard
     }
 
     /// <summary>The full path <paramref name="path"/> names from <paramref name="cwd"/>: <c>~</c> is the home folder, a Git
-    /// Bash drive path (<c>/c/Users/…</c>) is the Windows one, and on Windows Git Bash's <c>/tmp</c> is the run's temp
-    /// folder (<paramref name="tempDir"/> — the CLI's TEMP). Null when it can't be resolved.</summary>
-    internal static string? Resolve(string path, string cwd, string? tempDir = null)
+    /// Bash drive path (<c>/c/Users/…</c>) is the Windows one. Null when it can't be resolved.</summary>
+    internal static string? Resolve(string path, string cwd)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(cwd);
         if (path.Length == 0) { return null; }
         var p = IsHomePath(path) ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[1..])
-            : OperatingSystem.IsWindows() && tempDir is not null && IsGitBashTmp(path) ? Path.Join(tempDir, path[4..])
             : FromGitBash(path);
         try
         {
@@ -1438,7 +1441,9 @@ internal static partial class ScopedWriteGuard
     private static bool IsHomePath(string path) =>
         path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal);
 
-    private static bool IsGitBashTmp(string path) => path == "/tmp" || path.StartsWith("/tmp/", StringComparison.Ordinal);
+    // "/tmp", "/tmp/x", also behind an option ("-o:/tmp/x", "--artifact-dir=/tmp/x") or quotes.
+    [GeneratedRegex("(^|[=:\"'])/tmp(/|$|[\"'])", RegexOptions.CultureInvariant)]
+    private static partial Regex SharedTmp();
 
     /// <summary>Windows: a Git Bash drive path ("/c" or "/c/Users/…") is "C:\…". Anything else is returned as it is.</summary>
     internal static string FromGitBash(string path) =>
