@@ -26,6 +26,7 @@ public sealed class ClaudeSdkTests : IDisposable
 {
     private readonly MessagesApi _api = new();
     private readonly List<string> _toolInputs = [];
+    private TimeSpan _toolTakes;
     private readonly HttpClient _http;
 
     public ClaudeSdkTests() => _http = new HttpClient(_api);
@@ -154,6 +155,63 @@ public sealed class ClaudeSdkTests : IDisposable
         sent.Headers.Keys.ShouldNotContain("X-Added");
     }
 
+    // The SDK reads ANTHROPIC_CUSTOM_HEADERS once per process, whenever that is, so the handler that takes them out is tested by itself.
+    [Fact]
+    public async Task ClaudeKeyHandler_LeavesTheSdksHeadersAndOneKey()
+    {
+        _api.Answer(Text("ok", input: 1, output: 1));
+        using var handler = new ClaudeKeyHandler("tenant-key") { InnerHandler = _api };
+        using var client = new HttpMessageInvoker(handler, disposeHandler: false);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = new StringContent("{}") };
+        request.Headers.Add("x-api-key", ["machine-key", "tenant-key"]);
+        request.Headers.Add("Authorization", "Bearer machine");
+        request.Headers.Add("X-Added", "yes");
+        request.Headers.Add("anthropic-version", "2023-06-01");
+        request.Headers.Add("X-Stainless-Timeout", "900");
+
+        using var _ = await client.SendAsync(request, CancellationToken.None);
+
+        var headers = _api.Requests.ShouldHaveSingleItem().Headers;
+        headers["x-api-key"].ShouldBe("tenant-key");
+        headers.Keys.Order(StringComparer.OrdinalIgnoreCase).ShouldBe(["anthropic-version", "x-api-key", "X-Stainless-Timeout"], StringComparer.OrdinalIgnoreCase);
+    }
+
+    // The deadline is for one turn. A server run builds and tests for an hour in many short ones.
+    [Fact]
+    public async Task ToolLoop_LongerThanTheDeadline_ButEachTurnShort_Finishes()
+    {
+        for (var i = 0; i < 5; i++) { _api.Answer(ToolCall("src", "tool_use", input: 1, output: 1)); }
+        _api.Answer(Text("done", input: 1, output: 1));
+        _toolTakes = TimeSpan.FromMilliseconds(150);
+
+        var response = await PoolWithTool("build_verifier", ["k1", "k2"], TimeSpan.FromMilliseconds(500))
+            .SendAsync(new LlmRequest("s", "u", "claude-opus-5-6", 0, 4_000, Tools: ["build_verifier"]));
+
+        response.Content.ShouldEndWith("done");
+        _toolInputs.Count.ShouldBe(5);
+        _api.Keys.ShouldAllBe(k => k == "k1");
+    }
+
+    // The provider fails in the middle of the agent's work. Starting over with the next key, or the next provider, would build,
+    // commit and push a second time.
+    [Fact]
+    public async Task ToolLoop_ProviderFailsAfterAToolRan_NothingIsRepeated()
+    {
+        _api.Answer(ToolCall("src", "tool_use", input: 1, output: 1));
+        _api.Fail((HttpStatusCode)529, "overloaded_error");
+        var next = Substitute.For<ILlmClient>();
+
+        var error = await Should.ThrowAsync<LlmException>(() =>
+            new FailoverLlmClient([PoolWithTool("build_verifier", ["k1", "k2"]), next], NullLogger<FailoverLlmClient>.Instance)
+                .SendAsync(new LlmRequest("s", "u", "claude-opus-5-6", 0, 4_000, Tools: ["build_verifier"])));
+
+        error.ToolsRan.ShouldBeTrue();
+        error.Message.ShouldContain("nothing was repeated");
+        _api.Keys.ShouldBe(["k1", "k1"]);
+        _toolInputs.Count.ShouldBe(1);
+        await next.DidNotReceiveWithAnyArgs().SendAsync(default!, default);
+    }
+
     // Left alone, the SDK gives 1,500 tokens 45 seconds; a model that thinks needs more, and a cut-off call is asked again.
     [Fact]
     public async Task SlowAnswer_GetsTheSameTimeWhateverItsLimit()
@@ -171,6 +229,7 @@ public sealed class ClaudeSdkTests : IDisposable
     [InlineData((HttpStatusCode)529, "overloaded_error")]
     [InlineData(HttpStatusCode.InternalServerError, "api_error")]
     [InlineData(HttpStatusCode.Unauthorized, "authentication_error")]
+    [InlineData(HttpStatusCode.PaymentRequired, "billing_error")]
     public async Task ErrorOfOneKey_TheNextKeyAnswers(HttpStatusCode status, string type)
     {
         _api.Fail(status, type);
@@ -209,6 +268,7 @@ public sealed class ClaudeSdkTests : IDisposable
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, "invalid_request_error", "prompt is too long: 214290 tokens > 200000 maximum")]
     [InlineData(HttpStatusCode.NotFound, "not_found_error", "model: claude-opus-9")]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge, "request_too_large", "Request exceeds the maximum size")]
     public async Task RejectedRequest_IsNotRepeated_AndSaysWhy(HttpStatusCode status, string type, string message)
     {
         _api.Fail(status, type, message);
@@ -236,8 +296,9 @@ public sealed class ClaudeSdkTests : IDisposable
             var builds = Substitute.For<ITool>();
             builds.Definition.Returns(new ToolDefinition(tool, "Builds the code.", """{"type":"object","properties":{"path":{"type":"string"}}}"""));
             builds.InvokeAsync(Arg.Any<ToolInvocationRequest>(), Arg.Any<CancellationToken>())
-                .Returns(ci =>
+                .Returns(async ci =>
                 {
+                    await Task.Delay(_toolTakes);
                     _toolInputs.Add(ci.Arg<ToolInvocationRequest>().Input.ToString()!);
                     return ToolInvocationResult.Success(ci.Arg<ToolInvocationRequest>().CallId, "Build succeeded");
                 });

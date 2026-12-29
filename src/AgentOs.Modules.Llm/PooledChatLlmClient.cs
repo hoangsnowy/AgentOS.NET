@@ -161,7 +161,7 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             var clientCacheKey = $"{key}|{cacheDiscriminator}|{model}";
             // Usage is normalised per provider turn (cache reads/writes, reasoning) BENEATH function invocation, so
             // tool-calling loops keep per-turn cache detail when FunctionInvokingChatClient sums the turns.
-            var chat = _clients.GetOrAdd(clientCacheKey, _ => new UsageNormalizingChatClient(_clientFactory(key, model)));
+            var chat = _clients.GetOrAdd(clientCacheKey, _ => new UsageNormalizingChatClient(new TurnDeadlineChatClient(_clientFactory(key, model), _answerDeadline)));
             if (resolvedTools.Count > 0)
             {
                 // FunctionInvokingChatClient wrapper drives the tool-call loop transparently so the
@@ -172,13 +172,10 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             // One span per attempt; usage/metrics fire only on the success return below, so a 429
             // failover attempt (handled in the catch) never double-counts tokens or cost.
             using var activity = LlmTelemetry.StartChat(genAiSystem, model, tenantId);
-            // An SDK's own time-out can end with the first byte; an answer that stalls after it must not hold the agent forever.
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(_answerDeadline);
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                var response = await chat.GetResponseAsync(messages, options, deadline.Token).ConfigureAwait(false);
+                var response = await chat.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
                 stopwatch.Stop();
 
                 // Already normalised per turn (and summed across a tool loop) — read it, don't re-apply raw usage.
@@ -232,21 +229,30 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
             // error (429 / 5xx / timeout) or an auth error (a different key may be valid); a bad-request or
             // unclassified error is non-retryable and propagates. (CodeQL cs/catch-of-all-exceptions is
             // expected to flag this single line.)
-            catch (Exception ex) when (ShouldFailover(ex)) { await HandleFailover(ex).ConfigureAwait(false); }
-            // The request itself is wrong (a prompt that is too long, an unknown model): every key would say so. The agents
-            // know LlmException, not each SDK's own types, and the person has to read the provider's reason.
-            catch (Exception ex) when (ex is not LlmException && _classify(ex) == LlmErrorKind.BadRequest)
+            catch (Exception ex) when (ShouldFailover(ex) && !ToolsRan()) { await HandleFailover(ex).ConfigureAwait(false); }
+            // Everything else ends here, in the one type that agents catch (not each SDK's own), with the provider's reason, and
+            // is COUNTED, so the error-rate panel + AgentOsLlmErrorRateHigh see it (E1.10): the request itself is wrong (a
+            // prompt that is too long, an unknown model) and every key would say so; the failure is of no known kind; or the
+            // agent's tools have run. Not a cancellation by the caller (above).
+            catch (Exception ex) when (ex is not (OperationCanceledException or LlmException))
             {
                 LlmTelemetry.RecordError(activity, ex.Message, genAiSystem, model, ErrorTypeOf(ex), request.AgentRole);
-                throw new LlmException($"{Provider} did not accept the request: {ex.Message}", Provider, SdkChatClients.StatusOf(ex) ?? 400, ex);
+                var wrong = _classify(ex) == LlmErrorKind.BadRequest;
+                throw new LlmException(
+                    ToolsRan() ? $"{Provider} failed after the agent had used its tools, so nothing was repeated: {ex.Message}"
+                        : wrong ? $"{Provider} did not accept the request: {ex.Message}"
+                        : $"{Provider} failed: {ex.Message}",
+                    Provider, wrong ? SdkChatClients.StatusOf(ex) ?? 400 : null, ex) { ToolsRan = ToolsRan() };
             }
-            // An unclassified failure propagates — but is still COUNTED, so the error-rate panel +
-            // AgentOsLlmErrorRateHigh see it (E1.10). Not a cancellation by the caller (above).
+            // A plugin's client may throw LlmException itself: it says what it means, and is counted.
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 LlmTelemetry.RecordError(activity, ex.Message, genAiSystem, model, ErrorTypeOf(ex), request.AgentRole);
                 throw;
             }
+
+            // The next key would start the agent's work from the beginning, on top of what its tools have done already.
+            bool ToolsRan() => resolvedTools.Exists(t => t.WasInvoked);
 
             async Task HandleFailover(Exception ex)
             {

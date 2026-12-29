@@ -16,6 +16,10 @@ public class LlmException : System.Exception
     /// <summary>HTTP status code (if the error originated from the HTTP transport).</summary>
     public int? StatusCode { get; }
 
+    /// <summary>The agent had already used its tools when the call failed. Asking again would do its work a second time (run the
+    /// commands, push the commit), so neither another key nor another provider is tried.</summary>
+    public bool ToolsRan { get; init; }
+
     /// <inheritdoc />
     public LlmException()
     {

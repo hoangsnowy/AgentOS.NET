@@ -18,15 +18,16 @@ namespace AgentOs.Modules.Llm;
 
 internal static class SdkChatClients
 {
-    /// <summary>The longest one answer may take, on every HTTP-backed provider: what an agent's answer on a paired computer gets by
-    /// default. Without it, Anthropic's SDK gives a call 30 s per 1,000 output tokens, too little for a model that thinks.</summary>
+    /// <summary>The longest one model turn may take on a pooled provider: what an agent's answer on a paired computer gets by default.
+    /// Without it, Anthropic's SDK gives a turn 30 s per 1,000 output tokens, too little for a model that thinks.</summary>
     public static readonly TimeSpan AnswerDeadline = LlmRequest.AgentAnswerTimeout;
 
     /// <summary>Claude via Anthropic's own SDK and its <see cref="IChatClient"/> adapter. The SDK's retries are off: the pool tries
     /// the next key instead of this one again. Wrapped so the owning <see cref="AnthropicClient"/> is disposed with the chat
     /// client (the pool owns the result for the process lifetime and disposes it on shutdown).</summary>
     /// <remarks>Every option that the SDK would otherwise read from the machine (environment variables, a signed-in profile) is
-    /// given here: a tenant's key and prompts go to Anthropic's own address, with that key and nothing else.</remarks>
+    /// given here, and <see cref="ClaudeKeyHandler"/> takes out what no option turns off: a tenant's key and prompts go to
+    /// Anthropic's own address, with that key and no other.</remarks>
     /// <param name="apiKey">The tenant's (or the platform's) key.</param>
     /// <param name="http">The transport; null = the SDK's own.</param>
     public static IChatClient CreateClaude(string apiKey, HttpClient? http = null)
@@ -38,6 +39,7 @@ internal static class SdkChatClients
             Credentials = null,
             BaseUrl = EnvironmentUrl.Production,
             ExtraHeaders = null,
+            Handlers = [new ClaudeKeyHandler(apiKey)],
             MaxRetries = 0,
             Timeout = AnswerDeadline,
         };
@@ -175,9 +177,10 @@ internal static class SdkChatClients
     private static LlmErrorKind? FromStatus(int status) => status switch
     {
         408 or 429 => LlmErrorKind.Transient,
+        402 => LlmErrorKind.Auth,   // no credit left on this key's account; another key may have some
         >= 500 and <= 599 => LlmErrorKind.Transient,
         401 or 403 => LlmErrorKind.Auth,
-        400 or 404 or 409 or 422 => LlmErrorKind.BadRequest,
+        >= 400 and <= 499 => LlmErrorKind.BadRequest,
         _ => null,
     };
 
@@ -208,10 +211,10 @@ public enum LlmErrorKind
     /// <summary>429 / 5xx / timeout / transport — retry on the next key.</summary>
     Transient,
 
-    /// <summary>401/403 — this key is bad; a different key in the pool may be valid, so retry.</summary>
+    /// <summary>401/402/403 — this key is bad or has no credit; a different key in the pool may work, so retry.</summary>
     Auth,
 
-    /// <summary>400/404/409/422 — the request itself is malformed; retrying the same payload won't help.</summary>
+    /// <summary>400/404/413/422 and the other 4xx — the request itself is wrong; retrying the same payload won't help.</summary>
     BadRequest,
 
     /// <summary>Unclassified — treated as non-retryable.</summary>

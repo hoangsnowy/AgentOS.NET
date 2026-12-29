@@ -704,11 +704,11 @@ public sealed class GraphExecutor : IGraphExecutor
             var prompt = $"{question}\n\nContext: {Truncate(ResolveInput(node.Input, s), 1500)}"
                 + $"\n\nReply with exactly one of: {string.Join(", ", routes)}";
             var opt = await OrchestratorProfileAsync(ct).ConfigureAwait(false);
-            // One word is wanted: when more came and was cut off, the word is still there.
+            // One word is wanted, so a longer answer that was cut off can still hold it (RouteFrom).
             var request = new LlmRequest(sys, prompt, opt.Model, opt.Temperature, opt.MaxTokens) { AcceptIncomplete = true };
             request.Validate();
             var response = await AskAsync(node, s, opt.Provider, request, ct).ConfigureAwait(false);
-            var match = MatchRoute(response.Content, routes);
+            var match = RouteFrom(response, routes);
             if (match is not null)
             {
                 chosen = match;
@@ -723,6 +723,15 @@ public sealed class GraphExecutor : IGraphExecutor
         WriteOut(node, s, chosen);
         return $"→ {chosen}";
     }
+
+    // A complete reply names its route. One that was cut off does only when it names a single one: "reject and approve are both
+    // possible, but" decides nothing. A refusal ("I can't approve this") never does.
+    internal static string? RouteFrom(LlmResponse reply, List<string> routes) => reply.Stop switch
+    {
+        LlmStop.Completed => MatchRoute(reply.Content, routes),
+        LlmStop.OutputLimit when routes.Where(r => MatchRoute(reply.Content, [r]) is not null).ToList() is [var only] => only,
+        _ => null,
+    };
 
     // Pick the route an LLM reply names. Tiered so a route that is a substring of another (e.g. "no" vs
     // "now", "pass" vs "passfail") is never mis-selected: exact match → whole-word match → longest substring.
