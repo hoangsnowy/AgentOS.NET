@@ -14,16 +14,12 @@ public static class OpenQuestion
     private const string FoundPrefix = "What was found: ";
     private const string Separator = "\n\n" + FoundPrefix;
 
-    /// <summary>The most a task's stored error holds.</summary>
-    internal const int MaxChars = 2_000;
-
     /// <summary>The text of a task that waits for an answer to <paramref name="question"/>, about <paramref name="found"/>.</summary>
     public static string Text(string question, string? found)
     {
         ArgumentNullException.ThrowIfNull(question);
         var text = Prefix + string.Join(' ', question.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        if (!string.IsNullOrWhiteSpace(found)) { text += Separator + found.Trim(); }
-        return text.Length <= MaxChars ? text : text[..MaxChars];
+        return string.IsNullOrWhiteSpace(found) ? text : text + Separator + found.Trim();
     }
 
     /// <summary>The question in <paramref name="text"/>, or null when the task doesn't wait with one.</summary>

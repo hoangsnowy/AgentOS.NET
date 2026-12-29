@@ -28,14 +28,7 @@ public sealed class OpenQuestionTests
     public void In_NoQuestion_IsNull(string? text) => OpenQuestion.In(text).ShouldBeNull();
 
     [Fact]
-    public void Text_NeverLongerThanATaskCanStore()
-    {
-        var text = OpenQuestion.Text("Why?", new string('x', 5_000));
-
-        text.Length.ShouldBe(OpenQuestion.MaxChars);
-        OpenQuestion.In(text).ShouldBe("Why?");
-        OpenQuestion.In(OpenQuestion.Text("Why?", null)).ShouldBe("Why?");
-    }
+    public void Text_NothingWasFound_IsTheQuestionAlone() => OpenQuestion.In(OpenQuestion.Text("Why?", null)).ShouldBe("Why?");
 
     // "Yes." tells the Coding agent nothing without the question.
     [Fact]

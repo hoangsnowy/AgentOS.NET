@@ -2681,7 +2681,9 @@ button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-of
 .board-repo-option:hover { border-color: var(--accent); }
 
 /* Board — per-repo breakdown inside a session row */
-.board-session-repo { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); margin: 2px 0; }
+.board-session-repo { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); font-size: var(--fs-sm); margin: 2px 0; }
+/* A status is one pill, never a blob of three lines. */
+.data-table .badgepill { white-space: nowrap; }
 .board-session-repo-err { color: var(--err); font-weight: 600; cursor: help; }
 
 /* Live run activity feed (M6) — a session's streamed progress, under its row. */
@@ -2748,8 +2750,8 @@ button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-of
 .autopilot-log li { display: flex; gap: var(--space-2); }
 /* Settings › Autopilot — the rules that are not settings, in plain words. */
 .autopilot-rules { margin: 0; padding-left: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--fs-sm); max-width: 72ch; }
-/* A plan-limit wait is not a failure: the card reads as a warning (Board › Autopilot / Tasks). */
-.board-failure[data-kind="plan-limit"] { border-left-color: var(--warn); }
+/* A plan-limit wait or a question is not a failure: the card reads as a warning (Board › Autopilot / Tasks). */
+.board-failure[data-kind="plan-limit"], .board-failure[data-kind="needs-answer"] { border-left-color: var(--warn); }
 /* Ask for changes — a short review in words for the open proposed change. */
 .board-changes { display: flex; flex-direction: column; gap: var(--space-2); max-width: 72ch; }
 .board-changes textarea { width: 100%; box-sizing: border-box; resize: vertical; }
