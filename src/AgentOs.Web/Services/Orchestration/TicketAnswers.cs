@@ -67,9 +67,12 @@ public static class TicketAnswers
     /// The decision for a blocked task. <paramref name="blockedAt"/> is when it became Blocked; a task blocked before that
     /// was recorded falls back to <paramref name="taskCreatedAt"/>; the orchestrator never lets it get here without an
     /// <paramref name="answeredAt"/> (it stamps one on first sight, so only answers written from then on count).
+    /// <paramref name="asked"/>: the task waits with a question of the Orchestrator agent (<see cref="OpenQuestion"/>), so what is
+    /// written answers it. The comments' times don't show that: the question goes up right after the block, and the ticket's clock
+    /// isn't this server's.
     /// </summary>
     public static TicketAnswerDecision Decide(AutopilotMode mode, bool enabled, bool orchestratorDecides,
-        DateTimeOffset? blockedAt, DateTimeOffset? answeredAt, DateTimeOffset taskCreatedAt, IReadOnlyList<TicketDiscussionComment>? comments)
+        DateTimeOffset? blockedAt, DateTimeOffset? answeredAt, DateTimeOffset taskCreatedAt, IReadOnlyList<TicketDiscussionComment>? comments, bool asked = false)
     {
         if (!enabled) { return TicketAnswerDecision.None(TicketAnswerOutcome.TurnedOff); }
         if (mode == AutopilotMode.Off) { return TicketAnswerDecision.None(TicketAnswerOutcome.NotBuilding); }
@@ -85,7 +88,7 @@ public static class TicketAnswers
         // The newest thing AgentOS.NET said before the newest answer: a question asked since the block means these answer it.
         var newest = answers[^1].CreatedAt;
         var lastAgentOs = ordered.LastOrDefault(c => c.CreatedAt <= newest && !TicketDiscussion.IsBot(c) && TicketDiscussion.IsAgentOsComment(c.Body));
-        var answersAQuestion = lastAgentOs is not null && lastAgentOs.CreatedAt > cutoff && TicketDiscussion.IsAgentOsQuestion(lastAgentOs.Body);
+        var answersAQuestion = asked || (lastAgentOs is not null && lastAgentOs.CreatedAt > cutoff && TicketDiscussion.IsAgentOsQuestion(lastAgentOs.Body));
         if (answersAQuestion && orchestratorDecides)
         {
             return new TicketAnswerDecision(TicketAnswerOutcome.LeftToOrchestrator, answers, newest, true);

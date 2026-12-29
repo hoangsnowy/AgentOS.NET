@@ -58,7 +58,7 @@ public sealed class SessionsDbContext : DbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.TenantId).IsRequired().HasMaxLength(64);
             e.Property(x => x.MemberUserId).IsRequired().HasMaxLength(256);
-            e.Property(x => x.Title).IsRequired().HasMaxLength(200);
+            e.Property(x => x.Title).IsRequired().HasMaxLength(RemoteSessionEntity.MaxTitleLength);
             e.Property(x => x.Status).IsRequired().HasMaxLength(32);
             e.Property(x => x.CreatedAtUtc).IsRequired();
             e.Property(x => x.RepoOwner).HasMaxLength(256);

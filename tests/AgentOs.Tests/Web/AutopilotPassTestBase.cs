@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AgentOs.Domain.Configuration;
+using AgentOs.Domain.Governance;
 using AgentOs.Domain.Memory;
 using AgentOs.Domain.Pipeline;
 using AgentOs.Domain.Sessions;
@@ -64,8 +65,21 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
     protected string DecidedBy { get; set; } = AutopilotSettings.Rules;
     // What it answers instead, when a test scripts it.
     protected Func<OrchestratorBrief, OrchestratorDecision>? Decide { get; set; }
-    // The ticket's comments: what AgentOS.NET posts ends up here, under the owner's account, as on GitHub.
+    // The ticket's comments: what AgentOS.NET posts ends up here, under the owner's account, and with whole seconds of the ticket's
+    // own clock, as on GitHub.
     protected List<TicketDiscussionComment> Comments { get; } = [];
+    protected TimeSpan TicketClock { get; set; }
+    protected Dictionary<string, string> Settings { get; } = [];
+    protected IApprovalStore Approvals { get; } = Substitute.For<IApprovalStore>();
+    protected string? CommentsNote { get; set; }
+    protected IWorkspaceRepository Boards { get; } = Substitute.For<IWorkspaceRepository>();
+    protected IBoardTicketService Tickets { get; } = Substitute.For<IBoardTicketService>();
+    // The Board's own hand on a task (Board › Tasks), over the same store.
+    protected BoardTaskService OnTheBoard()
+    {
+        _ = Orchestrator();
+        return new BoardTaskService(Services!.GetRequiredService<IServiceScopeFactory>(), Substitute.For<ISessionRunFeed>(), new TaskStopRegistry(), Options.Create(new PipelineOptions()));
+    }
     protected IPlanLimits Limits { get; } = Substitute.For<IPlanLimits>();   // no plan limit: Current answers null
 
     public async ValueTask DisposeAsync()
@@ -81,23 +95,21 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
         if (_orchestrator is not null) { return _orchestrator; }
         var tenant = Substitute.For<ITenantContext>();
         tenant.TenantId.Returns(Tenant);
-        var boards = Substitute.For<IWorkspaceRepository>();
-        boards.GetForTenantAsync(Tenant, Board.Id, Arg.Any<CancellationToken>()).Returns(Board);
-        boards.ListReposForTenantAsync(Tenant, Board.Id, Arg.Any<CancellationToken>()).Returns([]);
-        boards.When(b => b.AddAutopilotEventAsync(Tenant, Board.Id, Arg.Any<string>(), Arg.Any<CancellationToken>())).Do(c => { lock (_log) { _log.Add(c.ArgAt<string>(2)); } });
+        Boards.GetForTenantAsync(Tenant, Board.Id, Arg.Any<CancellationToken>()).Returns(Board);
+        Boards.ListReposForTenantAsync(Tenant, Board.Id, Arg.Any<CancellationToken>()).Returns([]);
+        Boards.When(b => b.AddAutopilotEventAsync(Tenant, Board.Id, Arg.Any<string>(), Arg.Any<CancellationToken>())).Do(c => { lock (_log) { _log.Add(c.ArgAt<string>(2)); } });
         var config = Substitute.For<IAppConfigStore>();
-        config.GetForTenantAsync(Tenant, "c", Arg.Any<CancellationToken>()).Returns("token");
+        config.GetForTenantAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("token");
         var settings = Substitute.For<ISettings>();
         settings.GetAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(c => new SettingValue(c.ArgAt<string>(0) switch
         {
             AutopilotSettings.DecidedByKey => DecidedBy,
             AutopilotSettings.TicketEngineKey => AutopilotSettings.StepByStep,
-            _ => null,
+            var key => Settings.GetValueOrDefault(key),
         }, SettingSource.Default));
-        var tickets = Substitute.For<IBoardTicketService>();
-        tickets.ListTicketsAsync(Arg.Any<BoardDescriptor>(), Arg.Any<CancellationToken>()).Returns(_ => new BoardTickets([.. _tickets]));
+        Tickets.ListTicketsAsync(Arg.Any<BoardDescriptor>(), Arg.Any<CancellationToken>()).Returns(_ => new BoardTickets([.. _tickets]));
         var provider = Substitute.For<ISourceProvider>();
-        provider.ReadTicketAsync(Arg.Any<WorkspaceDescriptor>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(_ => new TicketContent("Do it.", [.. Comments]));
+        provider.ReadTicketAsync(Arg.Any<WorkspaceDescriptor>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(_ => new TicketContent("Do it.", [.. Comments]) { CommentsNote = CommentsNote });
         Prs.CommentAsync(Arg.Any<WorkspaceDescriptor>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(c => { Comment(c.ArgAt<string>(2)); return true; });
         var resolver = Substitute.For<ISourceProviderResolver>();
         resolver.TryResolve(SourceProviderKind.GitHub, out Arg.Any<ISourceProvider?>()).Returns(c => { c[1] = provider; return true; });
@@ -111,9 +123,9 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
             WhileDeciding?.Invoke();
             return Decide?.Invoke(brief) ?? new OrchestratorDecision(true, "All of it.", [.. brief.Moves.Select(m => m.Id)], [.. brief.Stuck.Select(t => new OrchestratorRetry(t.IssueNumber, "Try harder."))], [], null);
         });
-        Services = new ServiceCollection().AddSingleton<ISessionRepository>(new StoredTasks(_db, tenant)).AddSingleton(boards).AddSingleton(config)
-            .AddSingleton(settings).AddSingleton(tickets).AddSingleton(resolver).AddSingleton(Prs).AddSingleton(Agent).AddSingleton(_lead)
-            .AddSingleton(Substitute.For<ITicketFlowStore>()).AddSingleton<IMemoryStore>(new NullMemoryStore()).BuildServiceProvider();
+        Services = new ServiceCollection().AddSingleton<ISessionRepository>(new StoredTasks(_db, tenant)).AddSingleton(Boards).AddSingleton(config)
+            .AddSingleton(settings).AddSingleton(Tickets).AddSingleton(resolver).AddSingleton(Prs).AddSingleton(Agent).AddSingleton(_lead)
+            .AddSingleton(Approvals).AddSingleton(Substitute.For<ITicketFlowStore>()).AddSingleton<IMemoryStore>(new NullMemoryStore()).BuildServiceProvider();
         var scopes = Services.GetRequiredService<IServiceScopeFactory>();
         var stops = new TaskStopRegistry();
         var tasks = new BoardTaskService(scopes, Substitute.For<ISessionRunFeed>(), stops, Options.Create(new PipelineOptions()));
@@ -145,8 +157,19 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
         Prs.GetFailedChecksAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns("backend: 2 tests failed");
     }
 
-    protected void Comment(string body, string author = "owner", string association = "OWNER") =>
-        Comments.Add(new TicketDiscussionComment(author, association, DateTimeOffset.UtcNow, body));
+    protected void Comment(string body, string author = "owner", string association = "OWNER", TimeSpan later = default) =>
+        Comments.Add(new TicketDiscussionComment(author, association,
+            DateTimeOffset.FromUnixTimeSeconds((DateTimeOffset.UtcNow + TicketClock + later).ToUnixTimeSeconds()), body));
+
+    // The run finds no computer: nothing happened, and the change goes back to where it stood.
+    protected static IssueWorkResult NeverRan(Guid repo) =>
+        new(false, [new RepoWorkOutcome(repo, false, "o", "r", "", "", "LLM call failed: No remote dev runner connected for you.")], null);
+
+    protected static async Task Eventually(Func<Task<bool>> happened)
+    {
+        for (var i = 0; i < 100 && !await happened(); i++) { await System.Threading.Tasks.Task.Delay(50); }
+        (await happened()).ShouldBeTrue();
+    }
 
     protected void Ticket(int number, bool open = true) => _tickets.Add(new BoardTicket($"i{number}", number, $"Ticket {number}", open ? "OPEN" : "CLOSED",
         BoardTicketKind.Issue, "o", "r", $"https://github.com/o/r/issues/{number}", [StandardLabels.AiReady], null, null));
@@ -221,6 +244,7 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
         public Task<bool> UpdateRepoRunResultAsync(string tenantId, Guid repoId, string status, string? branchName, string? prUrl, string? error, CancellationToken ct) =>
             With(r => r.UpdateRepoRunResultAsync(tenantId, repoId, status, branchName, prUrl, error, ct));
         public Task<bool> RecomputeSessionStatusForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.RecomputeSessionStatusForTenantAsync(tenantId, sessionId, ct));
+        public Task MarkTicketAnswerForTenantAsync(string tenantId, Guid sessionId, DateTimeOffset answeredAt, CancellationToken ct) => With(r => r.MarkTicketAnswerForTenantAsync(tenantId, sessionId, answeredAt, ct));
         public Task IncrementFixRoundsForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.IncrementFixRoundsForTenantAsync(tenantId, sessionId, ct));
         public Task DecrementFixRoundsForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.DecrementFixRoundsForTenantAsync(tenantId, sessionId, ct));
         public Task SetTicketFlowVersionForTenantAsync(string tenantId, Guid sessionId, int version, CancellationToken ct) => With(r => r.SetTicketFlowVersionForTenantAsync(tenantId, sessionId, version, ct));

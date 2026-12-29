@@ -12,16 +12,20 @@ using System.Threading.Tasks;
 
 namespace AgentOs.Domain.Sessions;
 
+/// <summary>What the maintainers wrote on a task's ticket, for the agent that decides about what was found: it may be just what is
+/// missing.</summary>
+/// <param name="Digest">Their comments, newest last (<see cref="AgentOs.Domain.Workspaces.TicketDiscussion.MaintainerDigest"/>).</param>
+/// <param name="CodedUntil">When the task's last coding run ended.</param>
+public sealed record MaintainerWords(string Digest, DateTimeOffset? CodedUntil);
+
 /// <summary>A move the rules allow this pass, with its id (<c>M1</c>…) and what it does.</summary>
 public sealed record OrchestratorMove(string Id, string Kind, int IssueNumber, string Description)
 {
     /// <summary>The <see cref="Kind"/> of a move that sends a task's open findings back to the Coding agent.</summary>
     public const string Fix = "fix";
 
-    /// <summary>For a <see cref="Fix"/> move: what the ticket's maintainers wrote since the task's last coding run
-    /// (<see cref="AgentOs.Domain.Workspaces.TicketDiscussion.MaintainerDigest"/>) — it may be just what the findings ask for.
-    /// Empty when there is nothing new.</summary>
-    public string MaintainerComments { get; init; } = string.Empty;
+    /// <summary>For a <see cref="Fix"/> move: what the maintainers wrote on the ticket. Null when they wrote nothing.</summary>
+    public MaintainerWords? Maintainers { get; init; }
 }
 
 /// <summary>A task that is stuck (couldn't finish, or out of automatic fix rounds) — the agent may retry it with
@@ -31,6 +35,9 @@ public sealed record OrchestratorStuckTask(Guid SessionId, int IssueNumber, stri
     /// <summary>A maintainer's reply to the agent's last question on this ticket, when there is one — new information
     /// that can justify one more retry, or closing the ticket when the person says so.</summary>
     public string? PersonAnswer { get; init; }
+
+    /// <summary>What the maintainers wrote on the ticket. Null when they wrote nothing.</summary>
+    public MaintainerWords? Maintainers { get; init; }
 }
 
 /// <summary>An open umbrella ticket (labelled for a person) the agent may close once its scope is fully delivered.</summary>

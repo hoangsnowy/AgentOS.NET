@@ -30,7 +30,7 @@ public sealed class PersonAnswersTests
 
     [Fact]
     public void Latest_RepliesAfterTheQuestion_AreTheAnswer() =>
-        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2), C("M1 is done.", 3)]).ShouldBe("Yes, close it.\n\nM1 is done.");
+        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2), C("M1 is done.", 3)]).ShouldBe(new PersonAnswer("Yes, close it.\n\nM1 is done.", false));
 
     [Fact]
     public void Latest_AfterTheAcknowledgement_TheReplyIsUsedUp() =>
@@ -52,30 +52,45 @@ public sealed class PersonAnswersTests
     public void Latest_NotAMaintainer_IsNoAnswer(string association)
     {
         PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2, association)]).ShouldBeNull();
-        PersonAnswers.Latest([C(Question, 1), C("No!", 2, association), C("Close it.", 3, "PROJECT_ADMIN")]).ShouldBe("Close it.");
+        PersonAnswers.Latest([C(Question, 1), C("No!", 2, association), C("Close it.", 3, "PROJECT_ADMIN")]).ShouldBe(new PersonAnswer("Close it.", false));
+    }
+
+    // Somebody copies the look of a question, or of an acknowledgement, below the maintainer's answer to hide it.
+    [Fact]
+    public void AStrangersCopyOfAgentOsWords_HidesNoAnswer()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Close it.", 2), C(Question, 3, "NONE"), C(PersonAnswers.Acknowledgement("done."), 4, "NONE")];
+
+        PersonAnswers.Latest(comments).ShouldBe(new PersonAnswer("Close it.", false));
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldBe(new PersonAnswer("Close it.", false));
     }
 
     [Fact]
     public void Latest_AReplyThatQuotesTheQuestion_IsAnAnswer() =>
-        PersonAnswers.Latest([C(Question, 1), C("> " + Question.ReplaceLineEndings("\n> ") + "\n\nYes.", 2)]).ShouldNotBeNull().ShouldEndWith("Yes.");
+        PersonAnswers.Latest([C(Question, 1), C("> " + Question.ReplaceLineEndings("\n> ") + "\n\nYes.", 2)]).ShouldNotBeNull().Text.ShouldEndWith("Yes.");
 
     [Fact]
-    public void Latest_MoreThanFits_KeepsTheNewestReply()
-    {
-        var answer = PersonAnswers.Latest([C(Question, 1), C(new string('a', 1_900), 2), C("In the end: " + new string('b', 1_000), 3)]);
-
-        answer.ShouldNotBeNull().ShouldStartWith("In the end: b");
-    }
+    public void Latest_MoreThanFits_KeepsTheNewestReply() =>
+        PersonAnswers.Latest([C(Question, 1), C(new string('a', 1_900), 2), C("In the end: " + new string('b', 1_000), 3)]).ShouldNotBeNull().Text.ShouldStartWith("In the end: b");
 
     // A task that still waits with its question although the reply was acknowledged: the run it started never took place.
     [Fact]
-    public void Latest_ActedOnToo_FindsTheAcknowledgedReply()
+    public void To_AnAcknowledgedReply_StillCounts()
     {
         TicketDiscussionComment[] comments = [C(Question, 1), C("Try once more", 2), C(PersonAnswers.Acknowledgement("trying again."), 3)];
 
-        PersonAnswers.Latest(comments, actedOnToo: true).ShouldBe("Try once more");
-        PersonAnswers.IsActedOn(comments).ShouldBeTrue();
-        PersonAnswers.IsActedOn(comments[..2]).ShouldBeFalse();
+        PersonAnswers.To("Can epic #1 be closed?", T0.AddHours(1), comments).ShouldBe(new PersonAnswer("Try once more", true));
+    }
+
+    // Written after the rules had stopped the task and before the agent asked; or below a question that never got there.
+    [Fact]
+    public void To_WhatWasWrittenSinceTheBlock_Counts_OlderWordsDont()
+    {
+        var blocked = T0.AddMinutes(10).AddMilliseconds(700);   // the comment's time has no milliseconds
+        TicketDiscussionComment[] comments = [C("Looks good so far", 9), C("Use euros", 10), C(Question, 11)];
+
+        PersonAnswers.To("Can epic #1 be closed?", blocked, comments).ShouldBe(new PersonAnswer("Use euros", false));
+        PersonAnswers.To("Another question?", T0.AddMinutes(12), comments).ShouldBeNull();
     }
 
     [Theory]

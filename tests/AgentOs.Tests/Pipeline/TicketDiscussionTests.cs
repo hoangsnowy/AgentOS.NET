@@ -306,7 +306,7 @@ public sealed class TicketDiscussionTests
         var story = IssueToStoryAdapter.ToUserStory("Theme", "Add a theme setting.", 3,
             discussion: [C("visitor", "NONE", 1, "Light please."), C("hoangsnowy", "OWNER", 2, "Default theme is Tối.")]);
 
-        story.Description.ShouldContain("@hoangsnowy on 2026-10-30: Default theme is Tối.");
+        story.Description.ShouldContain("@hoangsnowy on 2026-10-30 09:02 UTC: Default theme is Tối.");
         story.Description.ShouldNotContain("Light please.");
         story.Description.ShouldContain("the newest decision wins");
     }

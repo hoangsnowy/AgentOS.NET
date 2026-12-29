@@ -949,10 +949,13 @@ else if (_tab == Tab.Sessions)
                             }
                             @if (s.Status is "Done" or "Failed" or "Blocked" && HasOpenChange(s.Id))
                             {
-                                <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => TestTask(s))" Disabled="@(_busyId == s.Id || !Can(s.WorkspaceId, Permission.RunAgents))"
-                                     aria-label="@($"Test task #{s.IssueNumber} against its acceptance criteria")">
-                                    <Icon Name="check" Size="13" /> Test it
-                                </Btn>
+                                @if (SessionReposFor(s.Id).Any(AgentOs.Web.Services.BoardTasks.BoardTaskService.IsTestable))
+                                {
+                                    <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => TestTask(s))" Disabled="@(_busyId == s.Id || !Can(s.WorkspaceId, Permission.RunAgents))"
+                                         aria-label="@($"Test task #{s.IssueNumber} against its acceptance criteria")">
+                                        <Icon Name="check" Size="13" /> Test it
+                                    </Btn>
+                                }
                                 <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => ToggleChanges(s.Id))" aria-expanded="@(_changesFor == s.Id)">
                                     <Icon Name="pencil" Size="13" /> Ask for changes
                                 </Btn>
@@ -2411,7 +2414,7 @@ else if (_tab == Tab.Sessions)
         try
         {
             // The run itself lives in BoardTaskService (shared with the project orchestrator); this only reports it.
-            var started = await TaskService.StartAsync(_tenantId, session.Id, changeRequest, _cliProfile);
+            var started = await TaskService.StartAsync(_tenantId, session.Id, changeRequest, _cliProfile, keepAnswer: true);
             switch (started)
             {
                 case AgentOs.Web.Services.BoardTasks.TaskStart.Started:

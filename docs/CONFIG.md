@@ -248,7 +248,7 @@ Testing agents judge against body + maintainer comments. Anyone else's comment i
 Each comment is fenced on its own as `<untrusted kind="ticket-discussion">` with its author and authority stated
 outside the fence; each is clipped at 3,000 characters and all of them at ≈12,000 (oldest discussion dropped first,
 then oldest decisions). The task's feed says what was read (`… 3 comment(s) … (2 by maintainers …; ≈840 tokens)`, an
-estimate) or why comments couldn't be read (Azure DevOps work items: not read yet). The Thorough engine's story and the
+estimate) or why comments couldn't be read. The Thorough engine's story and the
 Orchestrator agent's epics get the maintainer decisions only. ([threat model](security/threat-model.md))
 
 **A maintainer's answer resumes a blocked task** (`Autopilot:ResumeOnTicketAnswer`, on by default). When Autopilot
@@ -270,18 +270,24 @@ decides, it acts on such a reply itself (it may close the ticket instead); with 
 and gets the same signed acknowledgement the agent posts, so it is never read as a fresh answer again.
 
 **The Orchestrator agent asks when only a person can help.** A finding sometimes needs something no agent can supply: a
-decision, data, an account. The agent then doesn't send the task back to the Coding agent and doesn't wait for the automatic
-fix rounds to run out — it asks. The task becomes *Blocked* with the question, no fix round is used, Board › Tasks shows
-*The AI has a question for you* with the question and **Answer**, and the ticket gets the same question as a comment. Until
-there is an answer the agent isn't asked about that task again. An answer counts from the same people as any decision on a
-ticket (the repository's owner, members and collaborators, or the tracker project's administrators and members) and is read
-from wherever the board keeps its tickets (GitHub, Jira, Azure DevOps); what anybody else writes under the question changes
-nothing. The agent then has the task tried again with the answer, or closes the ticket when the answer says so; the Coding
-agent gets the answer together with the question and what was found. If that run never takes place (a plan limit, a computer
-that went away), the answer is used the next time. A maintainer's comment that is newer than the task's last coding run is
-shown to the agent with the findings, so it doesn't ask what is settled already. The agent is asked only when there is
-something to choose: with every work slot taken and only new tickets, reviews or tests waiting, Autopilot doesn't spend the
-member's plan on the question.
+decision, data, an account. The agent then doesn't send the task back to the Coding agent, it asks. The task becomes *Blocked*
+with the question, no fix round is used, Board › Tasks shows *The AI has a question for you* with the question and **Answer**,
+and the ticket gets the same question as a comment. (A ticket that a MAF workflow runs spends its automatic fix rounds first;
+the agent decides about it once they are used up, or when the task goes on step by step after a restart.) Until there is an
+answer the agent isn't offered that task again.
+
+An answer on the ticket counts from the same people as any decision there (the repository's owner, members and collaborators,
+or the tracker project's administrators and members) and is read from wherever the board keeps its tickets (GitHub, Jira, Azure
+DevOps); what anybody else writes under the question changes nothing. Where a tracker's roles can't be read, no comment counts
+and the Autopilot activity says so. The agent then has the task tried again with the answer, or closes the ticket when the answer
+says so; the Coding agent gets the answer in the person's own words, the question and what was found. An answer on Board › Tasks
+goes straight to the Coding agent. Either way it is used even when its first run never takes place (a plan limit, a computer
+that went away, a restart).
+
+What the maintainers wrote on the ticket is shown to the agent with the findings, and it is asked again when they write more,
+so it doesn't ask what is settled. It is asked only when there is something to choose: with every work slot taken and only new
+tickets, reviews or tests waiting, Autopilot doesn't spend the member's plan. When the same step was started three times and
+nothing came of it, Autopilot says so and waits until something changes on the board.
 
 **A run that ends without its reply** (`Autopilot:RecoverMissingReply`, on by default). A Board agent run on a member's
 computer sometimes ends without the JSON its prompt asks for — the CLI ran out of turns or context after doing real

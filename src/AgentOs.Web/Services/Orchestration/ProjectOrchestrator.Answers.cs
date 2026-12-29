@@ -2,7 +2,8 @@
 // ticket of each Blocked task only — not of every ticket — that Autopilot could resume now: its ticket is open, it isn't
 // running, it has a pull request to continue (as Board › Tasks › Ask for changes needs) and a task slot is free. The
 // answer is recorded on the task (sessions.sessions.TicketAnswerAtUtc) BEFORE the run starts, so it resumes the task at
-// most once, across restarts.
+// most once, across restarts. An answer given on the Board needs no reading: it is kept on the task (OpenQuestion) until a run
+// has used it, and one whose run never took place starts again here.
 
 using System;
 using System.Collections.Generic;
@@ -34,21 +35,34 @@ public sealed partial class ProjectOrchestrator
         // An answer is used up when its run starts, so it stays unread while there is no computer to run it.
         var blocked = sessions.Where(s => s.Status == "Blocked" && s.IssueNumber.HasValue && canCode(s)
             && !stops.IsRunning(tenant, s.Id) && !workflows.IsRunning(tenant, s.Id) && HasOpenChange(repos[s.Id])).ToList();
-        if (blocked.Count == 0) { return false; }
-        var settings = sp.GetRequiredService<ISettings>();
-        var enabled = await AutopilotSettings.ReadResumeOnTicketAnswerAsync(settings, tenant, ct).ConfigureAwait(false);
-        if (!TicketAnswers.Applies(mode, enabled)) { return false; }
+        var openTickets = tickets.Where(t => !IsClosed(t)).Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
+        blocked.RemoveAll(s => !openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)));
         var free = limits.MaxParallel - sessions.Count(s => s.Status == "Running");
-        if (free <= 0) { return false; }
-        var agentDecides = AutopilotSettings.AgentDecides((await settings.GetAsync(AutopilotSettings.DecidedByKey, tenant, ct).ConfigureAwait(false)).Value);
-        var openTickets = tickets.Where(t => !string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase))
-            .Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
-        var sessionsRepo = sp.GetRequiredService<ISessionRepository>();
+        if (blocked.Count == 0 || free <= 0) { return false; }
 
         var resumed = false;
-        foreach (var s in blocked.Where(s => openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber))))
+        foreach (var s in blocked.ToList())
+        {
+            if (free <= 0) { return resumed; }
+            if (OpenQuestion.Of(repos[s.Id])?.Answer is not { } kept) { continue; }
+            blocked.Remove(s);
+            if (await tasks.StartAsync(tenant, s.Id, changeRequest: kept, ct: ct).ConfigureAwait(false) != TaskStart.Started) { continue; }
+            free--;
+            resumed = true;
+            log.Add(tenant, board.Id, $"#{s.IssueNumber} goes on with your answer — the run it was for never took place.");
+        }
+
+        var settings = sp.GetRequiredService<ISettings>();
+        var enabled = await AutopilotSettings.ReadResumeOnTicketAnswerAsync(settings, tenant, ct).ConfigureAwait(false);
+        if (!TicketAnswers.Applies(mode, enabled)) { return resumed; }
+        var agentDecides = AutopilotSettings.AgentDecides((await settings.GetAsync(AutopilotSettings.DecidedByKey, tenant, ct).ConfigureAwait(false)).Value);
+        var sessionsRepo = sp.GetRequiredService<ISessionRepository>();
+        foreach (var s in blocked)
         {
             if (free <= 0) { break; }
+            var asked = OpenQuestion.Of(repos[s.Id]) is not null;
+            // The Orchestrator agent acts on the answer to its question itself: it may close the ticket rather than code.
+            if (asked && agentDecides) { continue; }
             // Blocked before its block time was recorded (it was blocked when this feature shipped): only answers written
             // from now on count — an old comment from before it existed must never send it back to the AI.
             if (s.BlockedAtUtc is null && s.TicketAnswerAtUtc is null)
@@ -57,7 +71,7 @@ public sealed partial class ProjectOrchestrator
                 continue;
             }
             if (Ticket(board, pat, s) is not { } ticket || await ReadTicketAsync(board, pat, s, sp, ct).ConfigureAwait(false) is not { } content) { continue; }
-            var decision = TicketAnswers.Decide(mode, enabled, agentDecides, s.BlockedAtUtc, s.TicketAnswerAtUtc, s.CreatedAtUtc, content.Comments);
+            var decision = TicketAnswers.Decide(mode, enabled, agentDecides, s.BlockedAtUtc, s.TicketAnswerAtUtc, s.CreatedAtUtc, content.Comments, asked);
             if (decision is not { Outcome: TicketAnswerOutcome.Resume, AnsweredAt: { } answeredAt }) { continue; }
 
             // Used up first: whatever happens to the run, this answer never resumes the task again.

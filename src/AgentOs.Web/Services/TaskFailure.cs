@@ -124,7 +124,7 @@ public static class TaskFailure
         if (Orchestration.OpenQuestion.In(error) is { } question)
         {
             return new TaskFailureInfo("needs-answer", "The AI has a question for you",
-                "Answer here or on the ticket, and Autopilot goes on with it.", TaskFailureAction.AskForChanges, "Answer") { Question = question };
+                "Answer here or on the ticket, and Autopilot goes on with it.", TaskFailureAction.AskForChanges, "Answer") { Question = question.Question };
         }
         // The member's Claude/Codex plan said "not now" — nothing failed (the same detector Autopilot waits on).
         if (AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(error)) { return PlanLimit; }

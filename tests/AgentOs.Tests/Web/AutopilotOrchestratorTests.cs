@@ -43,11 +43,13 @@ public sealed class AutopilotOrchestratorTests
         d.Questions.ShouldHaveSingleItem().IssueNumber.ShouldBe(35); // #15 is retried, #7 isn't stuck
     }
 
-    // A fix only a person can make possible: asked about instead of made. One the agent does make isn't, nor a ticket nothing was found on.
+    // A fix only a person can make possible: asked about instead of made. One the agent does make isn't — also when an older task
+    // of the same ticket is stuck — nor a ticket nothing was found on.
     [Fact]
     public void Parse_QuestionsAboutAFixItLeavesUndone()
     {
-        var brief = Brief() with { Moves = [new("M1", "start", 41, "Started #41."), new("M2", OrchestratorMove.Fix, 16, "#16 failed."), new("M3", OrchestratorMove.Fix, 17, "#17 failed.")] };
+        var brief = Brief() with { Moves = [new("M1", "start", 41, "Started #41."), new("M2", OrchestratorMove.Fix, 16, "#16 failed."), new("M3", OrchestratorMove.Fix, 17, "#17 failed.")],
+            Stuck = [new(Guid.NewGuid(), 17, "An older attempt", "Couldn't finish", 0)] };
 
         var d = AutopilotOrchestratorAgent.Parse("""
             {"reasoning":"r","moves":["M3"],"retries":[],
@@ -60,9 +62,11 @@ public sealed class AutopilotOrchestratorTests
     [Fact]
     public void User_ShowsWhatTheMaintainerWroteWithTheFix_FencedAsData()
     {
-        var text = AutopilotOrchestratorAgent.User(Brief() with { Moves = [new("M1", OrchestratorMove.Fix, 16, "#16 failed.") { MaintainerComments = "- @owner on 2026-12-29: they are in" }] });
+        var words = new MaintainerWords("- @owner on 2026-12-29 08:52 UTC: they are in", new DateTimeOffset(2026, 12, 29, 8, 40, 0, TimeSpan.Zero));
 
-        text.ShouldContain("- M1 [fix] #16 failed.\n  Written by the maintainer on the ticket since the last coding run: <untrusted kind=\"ticket-discussion\">");
+        var text = AutopilotOrchestratorAgent.User(Brief() with { Moves = [new("M1", OrchestratorMove.Fix, 16, "#16 failed.") { Maintainers = words }] });
+
+        text.ShouldContain("- M1 [fix] #16 failed.\n  The maintainers on its ticket, newest last (its last coding run ended on 2026-12-29 08:40 UTC): <untrusted kind=\"ticket-discussion\">");
         text.ShouldContain("they are in");
     }
 
