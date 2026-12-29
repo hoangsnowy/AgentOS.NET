@@ -118,6 +118,15 @@ role_args=()
 for r in "${ADMIN_CLIENT_ROLES[@]}"; do role_args+=(--rolename "$r"); done
 kc add-roles -r "$REALM" --uusername "service-account-$ADMIN_CLIENT" --cclientid realm-management "${role_args[@]}"
 echo "  $ADMIN_CLIENT: service account roles = realm-management/{${ADMIN_CLIENT_ROLES[*]}}"
+# From Keycloak 26.8 on, the admin API answers 401 to a token that doesn't name that API as its audience, whatever roles it
+# carries. The built-in client scope kc-admin-api adds it; older versions have no such scope and need none.
+admin_id="$(client_uuid "$ADMIN_CLIENT")"
+while IFS=, read -r scope_id scope_name; do
+  if [[ "$scope_name" == kc-admin-api ]]; then
+    kc update "clients/$admin_id/default-client-scopes/$scope_id" -r "$REALM"
+    echo "  $ADMIN_CLIENT: client scope kc-admin-api"
+  fi
+done < <(kc get client-scopes -r "$REALM" --fields id,name --format csv --noquotes)
 
 # 3. Email verification only when an SMTP server is wired (the realm reads KC_SMTP_* at import time).
 if [[ -n "${KC_SMTP_HOST:-}" ]]; then verify=true; else verify=false; fi

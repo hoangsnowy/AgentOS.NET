@@ -93,6 +93,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Fixed
 
+- **Member management on Keycloak 26.8.** The setup script of the compose and Helm installs gives the `agentos-admin` service
+  account the client scope that newer Keycloak versions ask for. The shipped version is still 26.6, which has no such scope.
 - **A run keeps the answer it gave.** When a helper agent finished in the background after the answer, the CLI's closing
   small talk replaced it, and the run was asked for its answer again.
 - **A closed pull request ends the work on it.** After a person closed a task's pull request, the next request to the AI
