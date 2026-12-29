@@ -232,6 +232,8 @@ external Keycloak without its URL, several Web replicas without sticky sessions)
   redirect URI `<web>/*` with client secret = `keycloak-web-client-secret`, and a confidential client
   `agentos-admin` (service accounts on, every login flow off, secret = `keycloak-admin-client-secret`) whose
   service account holds the `realm-management` roles `manage-users`, `view-users`, `query-users`, `view-realm`.
+  On Keycloak 26.8 or newer it also needs the default client scope `kc-admin-api`; without it the admin API answers
+  every call with 401 and members can't be invited, listed or removed.
 - **Azure Key Vault** wrapping instead of a certificate: `dataProtection.keyVaultKeyId` (pods need a workload
   identity with *Key Vault Crypto User*). When it is set the certificate Secret is neither mounted nor
   required.
