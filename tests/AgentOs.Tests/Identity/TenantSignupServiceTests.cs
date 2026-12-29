@@ -332,6 +332,88 @@ public sealed class TenantSignupServiceTests
             && e.Target!.EndsWith("reason=revoked_while_accepting_account_left", StringComparison.Ordinal));
     }
 
+    // The account was made and could not be recorded. A revoke would not know about it, so it goes again: whatever the
+    // administrator did before or does after, "revoked" means that nobody got in.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SignupAsync_AccountCannotBeRecorded_IsTakenBack_SoThatARevokeAlwaysHolds(bool revokedMeanwhile)
+    {
+        var store = new HookedStore { FailBinds = 99 };
+        var (svc, kc, _, audit, _) = Invitable(store: store);
+        var invite = await svc.CreateInvitationAsync("acme", "admin", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        kc.CreateUserAsync(default!, default!, default!, default!, default, default, default).ReturnsForAnyArgs(async _ =>
+        {
+            if (revokedMeanwhile) { (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeTrue(); }
+            return "kc-bob";
+        });
+
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token)));
+
+        error.Message.ShouldBe(TenantSignupService.NotFinished);
+        await kc.Received(1).DeleteUserAsync("kc-bob", CancellationToken.None);
+        audit.Entries.ShouldContain(e => e.UserId == "kc-bob" && e.Target!.EndsWith("reason=account_not_recorded", StringComparison.Ordinal));
+        audit.Actions.ShouldNotContain(AuditActions.InvitationAccepted);
+        store.FailBinds = 0;
+        if (!revokedMeanwhile)
+        {
+            // The link works again once the database does.
+            (await svc.PreviewInvitationAsync(invite.Token))!.Status.ShouldBe(InvitationStatus.Pending);
+            (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeTrue();
+        }
+        (await svc.PreviewInvitationAsync(invite.Token))!.Status.ShouldBe(InvitationStatus.Revoked);
+    }
+
+    // One dropped connection is no reason to throw an account away.
+    [Fact]
+    public async Task SignupAsync_RecordingTheAccountFailsOnce_IsTriedAgain()
+    {
+        var store = new HookedStore { FailBinds = 1 };
+        var (svc, kc, _, _, _) = Invitable(store: store);
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+
+        (await svc.SignupAsync(Join("bob", "bob@acme.test", invite.Token))).KeycloakUserId.ShouldBe("kc-bob");
+
+        await kc.DidNotReceiveWithAnyArgs().DeleteUserAsync(default!);
+        (await svc.RevokeInvitationAsync("acme", invite.Id, Admin)).ShouldBeFalse();   // used: the row knows the account
+    }
+
+    // The visitor hangs up right after the invitation was read: the refusal is on the trail all the same. It stands for an hour
+    // of attempts, so losing it would hide them all.
+    [Fact]
+    public async Task SignupAsync_RefusedWhileTheCallerHangsUp_IsAuditedAnyway()
+    {
+        using var caller = new CancellationTokenSource();
+        var store = new HookedStore();
+        var (svc, _, _, audit, _) = Invitable(store: store);
+        var invite = await svc.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+        store.AfterGet = caller.Cancel;
+
+        await Should.ThrowAsync<InvalidOperationException>(() => svc.SignupAsync(Join("eve", "eve@evil.test", invite.Token), caller.Token));
+
+        audit.Entries.ShouldContain(e => e.Action == AuditActions.InvitationRefused && e.Target!.EndsWith("reason=EmailMismatch", StringComparison.Ordinal));
+    }
+
+    // The service lives for one request, the count of wrong addresses must not.
+    [Fact]
+    public async Task Invitation_GuessesOverManyRequests_AreCountedTogether()
+    {
+        var store = new InMemoryInvitationStore();
+        var dp = new EphemeralDataProtectionProvider();
+        var (minting, _, _, _, _) = Invitable(dp, store);
+        var invite = await minting.CreateInvitationAsync("acme", "member", "bob@acme.test", TimeSpan.FromHours(1), Admin);
+
+        for (var i = 0; i < InvitationAttempts.MaxWrongAddresses; i++)
+        {
+            var (perRequest, _, _, _, _) = Invitable(dp, store);
+            await Should.ThrowAsync<InvalidOperationException>(() => perRequest.SignupAsync(Join("eve", $"b{i}@acme.test", invite.Token)));
+        }
+
+        var (next, _, _, _, _) = Invitable(dp, store);
+        (await Should.ThrowAsync<InvalidOperationException>(() => next.SignupAsync(Join("eve", "bob@acme.test", invite.Token))))
+            .Message.ShouldBe(InvitationRules.Describe(InvitationAcceptance.TooManyTries));
+    }
+
     // Keycloak never answered: an account may exist, so for the administrator the invitation is used, not revocable.
     [Fact]
     public async Task RevokeInvitationAsync_LongAfterAnAcceptThatNeverFinished_ReturnsFalse()
@@ -496,7 +578,7 @@ public sealed class TenantSignupServiceTests
         new(repo, kc, new CapturingAuditLog(), new EphemeralDataProtectionProvider(), NullLogger<TenantSignupService>.Instance, new OpenSignupSettings());
 
     private static (TenantSignupService Service, IKeycloakAdminClient Kc, FakeRepo Repo, CapturingAuditLog Audit, ManualClock Clock) Invitable(
-        IDataProtectionProvider? dp = null)
+        IDataProtectionProvider? dp = null, IInvitationStore? store = null)
     {
         var repo = new FakeRepo();
         repo.Records["acme"] = new TenantRecord("acme", "Acme", DateTimeOffset.UtcNow);
@@ -506,7 +588,7 @@ public sealed class TenantSignupServiceTests
         var audit = new CapturingAuditLog();
         var clock = new ManualClock(new DateTimeOffset(2026, 11, 3, 9, 0, 0, TimeSpan.Zero));
         var svc = new TenantSignupService(repo, kc, audit, dp ?? new EphemeralDataProtectionProvider(), NullLogger<TenantSignupService>.Instance,
-            new OpenSignupSettings(), new InMemoryInvitationStore(), clock);
+            new OpenSignupSettings(), store ?? new InMemoryInvitationStore(), clock);
         return (svc, kc, repo, audit, clock);
     }
 
@@ -536,12 +618,44 @@ public sealed class TenantSignupServiceTests
 
         public Task WriteAsync(AuditEntry entry, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             _entries.Enqueue(entry);
             return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<AuditEntry>> ListAsync(string tenantId, int max = 100, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<AuditEntry>>([.. _entries.Where(e => e.TenantId == tenantId)]);
+    }
+
+    // The in-process store, with a database that can drop a bind and a caller that can hang up after the first read.
+    private sealed class HookedStore : IInvitationStore
+    {
+        private readonly InMemoryInvitationStore _inner = new();
+
+        public int FailBinds { get; set; }
+
+        public Action AfterGet { get; set; } = () => { };
+
+        public async Task<InvitationRecord?> GetAsync(string tenantId, Guid id, CancellationToken ct = default)
+        {
+            var found = await _inner.GetAsync(tenantId, id, ct);
+            AfterGet();
+            return found;
+        }
+
+        public Task<bool> CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default)
+            => FailBinds-- > 0 ? throw new TimeoutException("The connection is gone.") : _inner.CompleteAsync(tenantId, id, userId, ct);
+
+        public Task AddAsync(InvitationRecord invitation, CancellationToken ct = default) => _inner.AddAsync(invitation, ct);
+
+        public Task<IReadOnlyList<InvitationRecord>> ListAsync(string tenantId, int max, CancellationToken ct = default) => _inner.ListAsync(tenantId, max, ct);
+
+        public Task<bool> TryClaimAsync(string tenantId, Guid id, DateTimeOffset now, CancellationToken ct = default) => _inner.TryClaimAsync(tenantId, id, now, ct);
+
+        public Task ReleaseAsync(string tenantId, Guid id, CancellationToken ct = default) => _inner.ReleaseAsync(tenantId, id, ct);
+
+        public Task<bool> TryRevokeAsync(string tenantId, Guid id, DateTimeOffset now, string? revokedBy, CancellationToken ct = default)
+            => _inner.TryRevokeAsync(tenantId, id, now, revokedBy, ct);
     }
 
     private sealed class ManualClock(DateTimeOffset start) : TimeProvider

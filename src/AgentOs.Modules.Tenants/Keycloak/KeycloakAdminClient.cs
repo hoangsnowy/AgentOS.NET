@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -12,10 +13,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using AgentOs.SharedKernel.Http;
+using AgentOs.SharedKernel.Identity;
 using AgentOs.SharedKernel.Logging;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using AgentOs.SharedKernel.Identity;
+using Polly;
+using Polly.Timeout;
 
 namespace AgentOs.Modules.Tenants.Keycloak;
 
@@ -25,17 +29,22 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
     private readonly HttpClient _http;
     private readonly KeycloakAdminOptions _options;
     private readonly ILogger<KeycloakAdminClient> _logger;
+    private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private string? _cachedToken;
     private DateTimeOffset _cachedTokenExpiresAt;
 
-    public KeycloakAdminClient(HttpClient http, IOptions<KeycloakAdminOptions> options, ILogger<KeycloakAdminClient> logger)
+    /// <summary>How long to wait before the second look for an account whose creation Keycloak did not confirm.</summary>
+    internal TimeSpan SecondLook { get; init; } = TimeSpan.FromSeconds(3);
+
+    public KeycloakAdminClient(HttpClient http, IOptions<KeycloakAdminOptions> options, ILogger<KeycloakAdminClient> logger, TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(options);
         _http = http;
         _options = options.Value;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
         if (_http.BaseAddress is null && !string.IsNullOrWhiteSpace(_options.BaseUrl))
         {
             _http.BaseAddress = new Uri(_options.BaseUrl.TrimEnd('/') + "/");
@@ -91,17 +100,9 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
                     new { type = "password", value = password, temporary = false },
                 },
             };
-        using var create = BuildRequest(HttpMethod.Post, $"admin/realms/{_options.Realm}/users", token, createBody);
-        using var createResp = await _http.SendAsync(create, ct).ConfigureAwait(false);
-        if (!createResp.IsSuccessStatusCode)
-        {
-            var body = await createResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw KeycloakAdminException.Refused("create-user", createResp.StatusCode, body);
-        }
-
-        var location = createResp.Headers.Location?.ToString()
-            ?? throw new KeycloakAdminException("Keycloak create-user response missing Location header.");
-        var userId = location.TrimEnd('/').Split('/').Last();
+        // Sent once: a retry of a creation that had worked would be answered with 409 "user exists".
+        using var create = BuildRequest(HttpMethod.Post, $"admin/realms/{_options.Realm}/users", token, createBody).SendOnce();
+        var userId = await SendCreateAsync(create, username, email, tenantId, token, ct).ConfigureAwait(false);
 
         // The account exists from here on. Whatever fails next (a role grant, a cancelled request, a dropped
         // connection) must not leave it behind: callers take "CreateUserAsync threw" as "no account was created" and
@@ -122,6 +123,82 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
 
         return userId;
     }
+
+    // The new account's id. Callers take an ordinary exception as "there is no account", so one is thrown only when that is
+    // certain: Keycloak refused, or the request never reached it. When the answer got lost, the account is looked up instead.
+    private async Task<string> SendCreateAsync(
+        HttpRequestMessage create, string username, string email, string tenantId, string token, CancellationToken ct)
+    {
+        // Keycloak stamps the account with its own clock; a minute covers the difference between two servers.
+        var notBefore = _clock.GetUtcNow() - TimeSpan.FromMinutes(1);
+        Exception lost;
+        try
+        {
+            using var resp = await _http.SendAsync(create, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode && resp.Headers.Location is { } location)
+            {
+                return location.ToString().TrimEnd('/').Split('/').Last();
+            }
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var refused = KeycloakAdminException.Refused("create-user", resp.StatusCode, body);
+            // A gateway that gave up says nothing about Keycloak behind it, and "created" without an address is no refusal.
+            if (!resp.IsSuccessStatusCode && resp.StatusCode is not (HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)) { throw refused; }
+            lost = refused;
+        }
+        catch (Exception ex) when (MayHaveArrived(ex))
+        {
+            lost = ex;
+        }
+
+        for (var look = 0; look < 2; look++)
+        {
+            if (look > 0) { await Task.Delay(SecondLook, _clock, CancellationToken.None).ConfigureAwait(false); }
+            if (await FindCreatedAsync(username, email, tenantId, notBefore, token).ConfigureAwait(false) is { } userId)
+            {
+                _logger.LogWarning(lost, "Keycloak did not confirm user {UserId}, but the account is there; going on with it.", LogSafe.Scrub(userId));
+                return userId;
+            }
+        }
+        throw KeycloakUserLeftBehindException.Unknown(username, lost);
+    }
+
+    // An open circuit or a refused connection never got to Keycloak. A timeout or a connection that broke may have.
+    private static bool MayHaveArrived(Exception ex) => ex switch
+    {
+        TimeoutRejectedException or OperationCanceledException => true,
+        HttpRequestException http => http.HttpRequestError is not (HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError
+            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError),
+        _ => false,
+    };
+
+    // The account this very call made: the same name, address and workspace, and not older than the call. Null when there is
+    // none, or when Keycloak doesn't answer this either.
+    private async Task<string?> FindCreatedAsync(string username, string email, string tenantId, DateTimeOffset notBefore, string token)
+    {
+        try
+        {
+            using var req = BuildRequest(HttpMethod.Get,
+                $"admin/realms/{_options.Realm}/users?username={Uri.EscapeDataString(username)}&exact=true&briefRepresentation=false", token);
+            using var resp = await _http.SendAsync(req, CancellationToken.None).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) { return null; }
+            var users = await resp.Content.ReadFromJsonAsync<List<UserDto>>(CancellationToken.None).ConfigureAwait(false) ?? [];
+            return users.Find(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(u.Email ?? string.Empty, email, StringComparison.OrdinalIgnoreCase)
+                && u.Attributes is { } attributes && attributes.TryGetValue("tenant", out var tenants) && tenants.Contains(tenantId)
+                && u.CreatedTimestamp >= notBefore.ToUnixTimeMilliseconds())?.Id;
+        }
+        catch (Exception ex) when (IsFailedCall(ex))
+        {
+            _logger.LogWarning(ex, "Looking for an account that Keycloak did not confirm failed.");
+            return null;
+        }
+    }
+
+    // HttpClient reports its own timeout as a TaskCanceledException even with CancellationToken.None; the resilience handler
+    // (ServiceDefaults) throws its own kinds for a timeout and an open circuit.
+    private static bool IsFailedCall(Exception ex)
+        => ex is HttpRequestException or InvalidOperationException or TimeoutException or OperationCanceledException or JsonException
+            or ExecutionRejectedException;
 
     // Role grants + the actions email for a user that already exists. Split out so CreateUserAsync can compensate.
     private async Task FinishUserAsync(
@@ -181,9 +258,7 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
             _logger.LogWarning(cause, "Keycloak user {UserId} was removed again because its set-up failed.", LogSafe.Scrub(userId));
             return true;
         }
-        // HttpClient reports its own timeout as a TaskCanceledException even with CancellationToken.None.
-        catch (Exception deleteEx) when (deleteEx is HttpRequestException or InvalidOperationException or TimeoutException
-                                                  or TaskCanceledException or JsonException)
+        catch (Exception deleteEx) when (IsFailedCall(deleteEx))
         {
             _logger.LogError(deleteEx,
                 "Keycloak user {UserId} was created, its set-up failed, and removing it failed too — the account is left behind.",
@@ -512,6 +587,7 @@ public sealed class KeycloakAdminClient : IKeycloakAdminClient, IDisposable
         [JsonPropertyName("email")] public string? Email { get; set; }
         [JsonPropertyName("enabled")] public bool Enabled { get; set; }
         [JsonPropertyName("emailVerified")] public bool EmailVerified { get; set; }
+        [JsonPropertyName("createdTimestamp")] public long? CreatedTimestamp { get; set; }
         [JsonPropertyName("attributes")] public Dictionary<string, List<string>>? Attributes { get; set; }
     }
 }

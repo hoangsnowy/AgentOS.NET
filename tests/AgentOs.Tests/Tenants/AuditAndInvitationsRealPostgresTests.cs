@@ -159,6 +159,14 @@ public sealed class AuditAndInvitationsRealPostgresTests
             await using (var db = new TenantsDbContext(options))
             {
                 (await Tokens(db).ValidateAsync(token)).ShouldBeNull();   // revoked
+
+                // A caller with no tenant of its own that names one (a job, a hub) still reaches that tenant's tokens. Else
+                // removing a member would report "0 revoked" and leave their tokens working.
+                var bob = new ApiTokenActor("bob", "bob-1", IsAdmin: false, ["developer"]);
+                var (_, personal) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "laptop", ApiTokenKind.Personal, [ApiTokenScopes.Read], 30, bob));
+                (await Tokens(db).ListAsync(A, bob)).ShouldHaveSingleItem().Name.ShouldBe("laptop");
+                (await Tokens(db).RevokeForOwnerAsync(A, "bob-1", "admin")).ShouldBe(1);
+                (await Tokens(db).ValidateAsync(personal)).ShouldBeNull();
             }
         });
 

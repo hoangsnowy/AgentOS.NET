@@ -5,14 +5,15 @@
 // refusal (GAP-11: one invitation ⇔ at most one audited account).
 
 using System;
+using AgentOs.SharedKernel.Logging;
 
 namespace AgentOs.Modules.Tenants.Keycloak;
 
-/// <summary>Creating a Keycloak account failed after the account existed, and removing it failed too: a user with the
-/// given id is left behind in the realm.</summary>
+/// <summary>An account is, or may be, in the realm although creating it failed: its set-up failed and removing it failed too
+/// (<see cref="UserId"/> names it), or Keycloak never said whether it made the account.</summary>
 public sealed class KeycloakUserLeftBehindException : InvalidOperationException
 {
-    /// <summary>The Keycloak id of the account that still exists.</summary>
+    /// <summary>The Keycloak id of the account that still exists; null when nobody knows whether there is one.</summary>
     public string? UserId { get; init; }
 
     /// <inheritdoc />
@@ -31,4 +32,9 @@ public sealed class KeycloakUserLeftBehindException : InvalidOperationException
         {
             UserId = userId,
         };
+
+    /// <summary>Keycloak did not answer the request to create <paramref name="username"/>, and a look at the realm did not settle
+    /// it either.</summary>
+    public static KeycloakUserLeftBehindException Unknown(string username, Exception cause) =>
+        new($"Keycloak did not say whether it created user '{LogSafe.Scrub(username)}'. The account may exist.", cause);
 }
