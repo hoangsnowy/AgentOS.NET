@@ -846,11 +846,11 @@ public sealed class BoardTaskService(
             foreach (var outcome in workResult.Repos)
             {
                 var repoLabel = $"{outcome.Owner}/{outcome.Repo}";
-                if (!outcome.Ok && AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(outcome.Error))
+                if (!outcome.Ok && TaskFailure.NeverRan(outcome.Error))
                 {
-                    // Nothing failed — the member's AI plan said "not now". A follow-up's change goes back to where it
-                    // stood (its checks / findings intact), so the same move is made after the reset; a fresh start
-                    // waits as cut short, and Autopilot picks it up again once the plan resets.
+                    // Nothing failed — the member's AI plan said "not now", or their computer wasn't there. A follow-up's
+                    // change goes back to where it stood (its checks / findings intact), so the same move is made later; a
+                    // fresh start waits as cut short, and Autopilot picks it up again once the plan resets or the computer is back.
                     var before = children.FirstOrDefault(c => c.Id == outcome.SessionRepoId);
                     if (change is not null && before is { PrUrl.Length: > 0, Status: "Done" or "Reviewed" or "ChangesRequested" or "Accepted" or "Rejected" or "Blocked" })
                     {
@@ -862,7 +862,7 @@ public sealed class BoardTaskService(
                         await sessRepo.UpdateRepoRunResultAsync(tenantId, outcome.SessionRepoId, "Failed", outcome.BranchName,
                             change is not null ? before?.PrUrl : null, outcome.Error).ConfigureAwait(false);
                     }
-                    Publish(SessionRunEventKind.RepoDone, $"{repoLabel} — paused: your computer's AI plan hit its limit. Nothing was changed.", repoLabel,
+                    Publish(SessionRunEventKind.RepoDone, $"{repoLabel} — paused: {(TaskFailure.IsOfflineComputer(outcome.Error) ? "the computer isn't connected" : "your computer's AI plan hit its limit")}. Nothing was changed.", repoLabel,
                         before?.Status ?? "Failed", before?.PrUrl);
                     continue;
                 }
@@ -976,10 +976,9 @@ public sealed class BoardTaskService(
                 }
             }
 
-            // A follow-up the plan limit stopped everywhere never happened: its fix round is taken back, so the cap
+            // A follow-up that ran nowhere (plan limit, no computer) never happened: its fix round is taken back, so the cap
             // (Settings › Autopilot) counts only rounds that ran.
-            if (change is not null && workResult.Repos.Count > 0
-                && workResult.Repos.All(o => !o.Ok && AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(o.Error)))
+            if (change is not null && workResult.Repos.Count > 0 && workResult.Repos.All(o => !o.Ok && TaskFailure.NeverRan(o.Error)))
             {
                 await sessRepo.DecrementFixRoundsForTenantAsync(tenantId, session.Id).ConfigureAwait(false);
             }

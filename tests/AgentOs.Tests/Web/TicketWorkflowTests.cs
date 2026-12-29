@@ -37,6 +37,11 @@ public sealed class TicketWorkflowTests
 
         public string? PlanLimited(TicketFlow flow) => CodeRequests.Count >= LimitAfterCodeRuns ? Limit : null;
 
+        /// <summary>The computer goes away after this many coding runs.</summary>
+        public int AwayAfterCodeRuns { get; set; } = int.MaxValue;
+
+        public bool ComputerAway(TicketFlow flow) => CodeRequests.Count >= AwayAfterCodeRuns;
+
         private static Task<TaskRun> Started() => Task.FromResult(new TaskRun(TaskStart.Started, Task.CompletedTask));
 
         public Task<TaskRun> CodeAsync(TicketFlow flow, CancellationToken ct)
@@ -275,6 +280,34 @@ public sealed class TicketWorkflowTests
 
         flow.Stage.ShouldBe(TicketStage.PlanLimited);
         steps.CodeRequests.ShouldBeEmpty();
+    }
+
+    // The laptop sleeps while the checks run, and they turn red: every fix round used to run into "no computer" within seconds
+    // until the ticket was blocked. Nothing is sent back now; Autopilot goes on once the computer is there.
+    [Fact]
+    public async Task ComputerAway_RedChecks_PausesBeforeSendingTheChangeBack()
+    {
+        var steps = new ScriptedSteps { AwayAfterCodeRuns = 1 };
+        steps.Checks.Enqueue((PrChecksState.Failed, PrMergeState.Clean));
+
+        var flow = await Run(steps);
+
+        flow.Stage.ShouldBe(TicketStage.ComputerAway);
+        steps.CodeRequests.Count.ShouldBe(1);
+        steps.Merges.ShouldBe(0);
+    }
+
+    // The first coding run isn't held back here: it ends as "no computer", which is what makes Autopilot resume it.
+    [Fact]
+    public async Task ComputerAway_BeforeTheFirstCodingRun_StillRunsIt()
+    {
+        var steps = new ScriptedSteps { AwayAfterCodeRuns = 0 };
+        steps.Coding.Enqueue("fail");
+
+        var flow = await Run(steps);
+
+        flow.Stage.ShouldBe(TicketStage.Stopped);
+        steps.CodeRequests.Count.ShouldBe(1);
     }
 
     // ── The graph is built from the ticket flow (ADR-0014) ──

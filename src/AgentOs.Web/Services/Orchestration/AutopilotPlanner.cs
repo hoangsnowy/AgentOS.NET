@@ -150,7 +150,7 @@ public static class AutopilotPlanner
         foreach (var task in tasks.Where(t => t.Status == "Failed" && (t.CutShortByPlanLimit || t.CutShortByOfflineComputer)))
         {
             if (running >= maxParallel) { break; }
-            var back = task.CutShortByPlanLimit ? "your computer's AI plan is open again" : "your computer is connected again";
+            var back = task.CutShortByPlanLimit ? "your computer's AI plan is open again" : "the computer is connected again";
             actions.Add(new AutopilotAction.ResumeTask(task.SessionId, task.IssueNumber, $"Picked #{task.IssueNumber} up again — {back} (no fix round used).")
             {
                 AfterOfflineComputer = !task.CutShortByPlanLimit,
@@ -405,18 +405,25 @@ public static class AutopilotPlanner
         action is AutopilotAction.StartTicket or AutopilotAction.ResumeTask or AutopilotAction.FixChecks or AutopilotAction.RunReview
             or AutopilotAction.RunTests or AutopilotAction.RunDesign;
 
-    /// <summary>
-    /// The moves that can be made while no computer of the member is connected: the ones that run no agent (merge, update a
-    /// branch, ask a person), and the agent runs that go to the servers. The rest waits — it would fail within seconds.
-    /// </summary>
+    /// <summary>The moves that can be made now: the ones that run no agent (merge, update a branch, ask a person), and the agent
+    /// runs whose computer is connected. The rest waits — it would fail within seconds.</summary>
     /// <param name="actions">The moves picked.</param>
-    /// <param name="codingNeedsComputer">The tenant's agents run on a computer.</param>
-    /// <param name="onComputer">Tasks that were started to run on the member's computer, whatever the tenant's agents use.</param>
-    public static IReadOnlyList<AutopilotAction> WithoutComputer(IReadOnlyList<AutopilotAction> actions, bool codingNeedsComputer, IReadOnlySet<Guid> onComputer)
+    /// <param name="hasComputer">Whether the computer of a task (null: a new ticket) is connected.</param>
+    public static IReadOnlyList<AutopilotAction> WithComputer(IReadOnlyList<AutopilotAction> actions, Func<Guid?, bool> hasComputer)
     {
         ArgumentNullException.ThrowIfNull(actions);
-        ArgumentNullException.ThrowIfNull(onComputer);
-        return [.. actions.Where(a => !TakesSlot(a) || !(codingNeedsComputer || (SessionOf(a) is { } id && onComputer.Contains(id))))];
+        ArgumentNullException.ThrowIfNull(hasComputer);
+        return [.. actions.Where(a => !TakesSlot(a) || hasComputer(SessionOf(a)))];
+    }
+
+    /// <summary>True when an agent would have something to do on the board if its computer were connected — what "waiting for
+    /// the computer" means, however few slots are free.</summary>
+    public static bool WaitsForComputer(AutopilotMode mode, IReadOnlyList<PlanTicket> tickets, IReadOnlyList<PlanTask> tasks, AutopilotLimits limits,
+        Func<Guid?, bool> hasComputer)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(hasComputer);
+        return Decide(mode, tickets, tasks, canTest: true, limits.Uncapped).Any(a => TakesSlot(a) && !hasComputer(SessionOf(a)));
     }
 
     /// <summary>

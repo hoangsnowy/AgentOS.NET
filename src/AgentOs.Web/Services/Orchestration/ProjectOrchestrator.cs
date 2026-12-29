@@ -141,6 +141,8 @@ public sealed partial class ProjectOrchestrator(
     // Runs in a row that found no computer, by task: after a few, a person is asked instead of trying on.
     private readonly ConcurrentDictionary<Guid, int> _offlineResumes = new();
     private const int MaxOfflineResumes = 3;
+    // Boards whose stopped tasks were last looked at (a person may have finished them).
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _stoppedSweep = new();
     // Ticket bodies (for dependencies) change rarely; read each at most every 10 minutes.
     private readonly ConcurrentDictionary<(Guid, int), (DateTimeOffset At, IReadOnlyList<int> Deps)> _deps = new();
     // Dependencies that aren't on the board (a pull request, an issue outside the project): asked at their source.
@@ -172,6 +174,7 @@ public sealed partial class ProjectOrchestrator(
             if (string.IsNullOrEmpty(pat))
             {
                 log.Add(tenant, board.Id, "Paused: GitHub access has expired — reconnect the project.");
+                computers.Hide(board.Id);
                 return [];
             }
             var sessionsRepo = sp.GetRequiredService<ISessionRepository>();
@@ -184,26 +187,23 @@ public sealed partial class ProjectOrchestrator(
                 .ToList();
             var sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
             var repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
-            // The agents run on the member's computer and none is connected: what needs it waits, the rest goes on.
-            var runners = await sp.GetRequiredService<IRunnerRepository>().ListForTenantAsync(tenant, ct).ConfigureAwait(false);
-            var connected = runners.Any(r => r.OwnerUserId == member && broker.IsConnected(r.Id));
-            var codingWaits = !connected && await ComputerWait.CodingNeedsComputerAsync(sp.GetRequiredService<ISettings>(),
-                sp.GetRequiredService<IAgentProfiles>(), tenant, ct).ConfigureAwait(false);
-            bool Waits(RemoteSessionEntity s) => codingWaits || (!connected && s.RunOnMachine);
-            if (await RecoverOrphansAsync(board, sessions.Where(s => !Waits(s)).ToList(), repos, sessionsRepo, ct).ConfigureAwait(false))
+            // Every agent of a ticket works on its member's computer: without one, that work waits and the rest goes on.
+            bool Connected(string user) => broker.HasRunnerFor(new RunnerTarget(tenant, user));
+            bool HasComputer(RemoteSessionEntity s) => Connected(s.MemberUserId);
+            if (await RecoverOrphansAsync(board, sessions, repos, sessionsRepo, HasComputer, ct).ConfigureAwait(false))
             {
                 sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
                 repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
             }
             await CloseSupersededAsync(board, pat, sessions, repos, sp, ct).ConfigureAwait(false);
             // A person merged a stopped task's change, or closed its ticket: the task is over (not stuck).
-            if (await SettleClosedTicketsAsync(board, pat, tickets, sessions, repos, prs, sessionsRepo, ct).ConfigureAwait(false))
+            if (await SettleStoppedAsync(board, pat, tickets, sessions, repos, sp, ct).ConfigureAwait(false))
             {
                 sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
                 repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
             }
             // A maintainer answered a blocked task on its ticket: it runs again (and is no longer stuck for this pass).
-            if (await ResumeAnsweredAsync(board, mode, pat, tickets, sessions.Where(s => !Waits(s)).ToList(), repos, limits, sp, ct).ConfigureAwait(false))
+            if (await ResumeAnsweredAsync(board, mode, pat, tickets, sessions, repos, limits, HasComputer, sp, ct).ConfigureAwait(false))
             {
                 sessions = (await sessionsRepo.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).Where(s => s.WorkspaceId == board.Id).ToList();
                 repos = (await sessionsRepo.ListAllReposForTenantAsync(tenant, ct).ConfigureAwait(false)).ToLookup(r => r.SessionId);
@@ -230,11 +230,15 @@ public sealed partial class ProjectOrchestrator(
                 }
             }
             _planHeld[board.Id] = planHeld;
-            foreach (var s in sessions.Where(s => s.Status is "Failed" && !workflows.IsRunning(tenant, s.Id) && CutShortByPlanLimit(s, repos)))
+            // Work that was cut short goes on only while it is still wanted: its ticket is open here, and no newer task took it over.
+            var openTickets = tickets.Where(t => !IsClosed(t)).Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
+            var resumable = sessions.Where(s => s.Status is "Failed" && !workflows.IsRunning(tenant, s.Id)
+                && openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)) && !ClosedPullRequests.IsSuperseded(s, sessions)).ToList();
+            foreach (var s in resumable.Where(s => CutShortByPlanLimit(s, repos)))
             {
                 planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Failed", [], s.FixRounds) { CutShortByPlanLimit = true });
             }
-            foreach (var s in sessions.Where(s => s.Status is "Failed" && !workflows.IsRunning(tenant, s.Id) && ResumesWhenConnected(s, repos)))
+            foreach (var s in resumable.Where(s => ResumesWhenConnected(s, repos)))
             {
                 planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Failed", [], s.FixRounds) { CutShortByOfflineComputer = true });
             }
@@ -331,7 +335,7 @@ public sealed partial class ProjectOrchestrator(
             }
 
             // The Testing agent needs the member's computer (a browser, containers, the repo's toolchain).
-            var canTest = connected;
+            var canTest = Connected(member);
             // Someone is trying the app on a computer: its ports are taken, and a test run would start a second copy of
             // the same app on them (and, unless the app keeps its data per checkout, on the same data). Testing waits;
             // coding and merging go on — unless the project is listed under Settings › Autopilot › Test while trying.
@@ -350,10 +354,12 @@ public sealed partial class ProjectOrchestrator(
             var actions = await DecideAsync(board, mode, member, pat, tickets, planTickets, planTasks, sessions, repos, canTest, limits, sp, ct).ConfigureAwait(false);
             // Deciding may itself have hit the limit (the Orchestrator agent answers on the member's computer).
             if (WaitsForPlan(board, member)) { return []; }
-            var held = connected ? actions
-                : AutopilotPlanner.WithoutComputer(actions, codingWaits, sessions.Where(s => s.RunOnMachine).Select(s => s.Id).ToHashSet());
-            if (computers.Observe(board.Id, held.Count < actions.Count, connected) is { } line) { log.Add(tenant, board.Id, line); }
-            actions = held;
+            // Asked now, not at the start of the pass: reading the board and deciding take a while, and a computer can go meanwhile.
+            var members = sessions.ToDictionary(s => s.Id, s => s.MemberUserId);
+            bool Ready(Guid? task) => Connected(task is { } id && members.TryGetValue(id, out var user) ? user : member);
+            actions = AutopilotPlanner.WithComputer(actions, Ready);
+            var waits = AutopilotPlanner.WaitsForComputer(mode, planTickets, planTasks, limits, Ready);
+            if (computers.Observe(board.Id, waits, Connected(member)) is { } line) { log.Add(tenant, board.Id, line); }
             foreach (var action in actions)
             {
                 await ExecuteAsync(action, board, member, pat, tickets, sp, ct).ConfigureAwait(false);
@@ -364,6 +370,7 @@ public sealed partial class ProjectOrchestrator(
         {
             logger.LogWarning(ex, "Autopilot pass failed for board {Board}", board.Id);
             log.Add(board.TenantId, board.Id, $"Couldn't read the project this time ({ex.Message}); will try again.");
+            computers.Hide(board.Id);
             return [];
         }
         finally
@@ -383,12 +390,11 @@ public sealed partial class ProjectOrchestrator(
                 var ticket = tickets.First(t => t.Number == start.Number);
                 var curated = (await sp.GetRequiredService<IWorkspaceRepository>().ListReposForTenantAsync(tenant, board.Id, ct).ConfigureAwait(false))
                     .FirstOrDefault(r => r.Owner == ticket.RepoOwner && r.Repo == ticket.RepoName);
-                // The member's own computer when it is connected (their AI plan), else the servers.
-                var runners = await sp.GetRequiredService<IRunnerRepository>().ListForTenantAsync(tenant, ct).ConfigureAwait(false);
-                var onComputer = runners.Any(r => r.OwnerUserId == member && broker.IsConnected(r.Id));
+                // Gone since the pass decided: the next pass says so and starts it once a computer is there.
+                if (!broker.HasRunnerFor(new RunnerTarget(tenant, member))) { break; }
                 var session = await tasks.CreateAsync(tenant, member, board.Id, ticket.Number, $"#{ticket.Number} {ticket.Title}", ticket.ItemNodeId,
                     ticket.Kind.ToString(), [new BoardTaskService.TaskRepo(ticket.RepoOwner!, ticket.RepoName!, curated?.DefaultBranch ?? "main", curated?.Id)],
-                    onComputer, ticketType: ticket.Labels.FirstOrDefault(l => l.StartsWith("type:", StringComparison.OrdinalIgnoreCase)), ct: ct).ConfigureAwait(false);
+                    runOnMachine: true, ticketType: ticket.Labels.FirstOrDefault(l => l.StartsWith("type:", StringComparison.OrdinalIgnoreCase)), ct: ct).ConfigureAwait(false);
                 // The ticket runs the board's ticket flow as it is now — snapshotted on the task, so a later change of the
                 // flow never changes a ticket under way (MAF workflow or, after a restart, the step-by-step passes).
                 var flow = await flows.ResolveAsync(tenant, board.Id, ct).ConfigureAwait(false);
@@ -411,12 +417,12 @@ public sealed partial class ProjectOrchestrator(
                 if (AgentOs.Modules.Pipeline.Agents.AutopilotSettings.UsesMafWorkflow(engine.Value)
                     && workflows.Start(board, pat, session.Id, start.Number, ParseMode(board.Autopilot) == AutopilotMode.BuildAndMerge, plan, flow.Version))
                 {
-                    log.Add(tenant, board.Id, start.Why + (onComputer ? " (on your computer)" : " (on our servers)") + " — a MAF workflow runs it" + flowNote + ".");
+                    log.Add(tenant, board.Id, start.Why + " (on your computer) — a MAF workflow runs it" + flowNote + ".");
                     break;
                 }
                 var started = await tasks.StartAsync(tenant, session.Id, ct: ct).ConfigureAwait(false);
                 log.Add(tenant, board.Id, started == TaskStart.Started
-                    ? start.Why + (onComputer ? " (on your computer)" : " (on our servers)") + flowNote
+                    ? start.Why + " (on your computer)" + flowNote
                     : $"Couldn't start #{start.Number}: {started}.");
                 break;
             }
@@ -527,7 +533,7 @@ public sealed partial class ProjectOrchestrator(
     // a deploy). It would otherwise read "Working…" forever. A test that was cut short goes back to untested (it runs
     // again); coding that was cut short is restarted from scratch (Try again). Returns whether anything changed.
     private async Task<bool> RecoverOrphansAsync(WorkspaceEntity board, IReadOnlyList<RemoteSessionEntity> sessions,
-        ILookup<Guid, SessionRepoEntity> repos, ISessionRepository sessionsRepo, CancellationToken ct)
+        ILookup<Guid, SessionRepoEntity> repos, ISessionRepository sessionsRepo, Func<RemoteSessionEntity, bool> hasComputer, CancellationToken ct)
     {
         var tenant = board.TenantId;
         var changed = false;
@@ -542,8 +548,18 @@ public sealed partial class ProjectOrchestrator(
             {
                 await sessionsRepo.UpdateRepoRunResultAsync(tenant, r.Id, "Done", r.BranchName, r.PrUrl, null, ct).ConfigureAwait(false);
             }
+            // Nowhere to run it now: marked as such — the Board says so, and it resumes when the computer is back.
+            var away = wasCoding && !hasComputer(s);
+            foreach (var r in children.Where(r => away && r.Status is "Pending" or "Running"))
+            {
+                await sessionsRepo.UpdateRepoRunResultAsync(tenant, r.Id, "Failed", r.BranchName, r.PrUrl, ComputerWait.CutShort, ct).ConfigureAwait(false);
+            }
             await sessionsRepo.RecomputeSessionStatusForTenantAsync(tenant, s.Id, ct).ConfigureAwait(false);
-            if (wasCoding)
+            if (away)
+            {
+                log.Add(tenant, board.Id, $"#{s.IssueNumber} was cut short by a restart — it starts again when its computer is connected.");
+            }
+            else if (wasCoding)
             {
                 var restarted = await tasks.StartAsync(tenant, s.Id, ct: ct).ConfigureAwait(false);
                 log.Add(tenant, board.Id, restarted == TaskStart.Started
@@ -572,7 +588,7 @@ public sealed partial class ProjectOrchestrator(
         PlanLimitDetector.IsPlanLimit(session.Error) || repos[session.Id].Any(r => r.Status == "Failed" && PlanLimitDetector.IsPlanLimit(r.Error));
 
     // A failed task whose run found no computer to run on — nothing failed either. A connection that keeps breaking is a
-    // person's to look at: after a few runs in a row it counts as stuck like any other failure.
+    // person's to look at: after a few runs in a row it stays Failed, with that reason, like any other failure.
     private bool ResumesWhenConnected(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
         !CutShortByPlanLimit(session, repos) && CutShortByOfflineComputer(session, repos)
         && _offlineResumes.GetValueOrDefault(session.Id) < MaxOfflineResumes;
@@ -580,22 +596,29 @@ public sealed partial class ProjectOrchestrator(
     internal static bool CutShortByOfflineComputer(RemoteSessionEntity session, ILookup<Guid, SessionRepoEntity> repos) =>
         TaskFailure.IsOfflineComputer(session.Error) || repos[session.Id].Any(r => r.Status == "Failed" && TaskFailure.IsOfflineComputer(r.Error));
 
-    // Stopped tasks (Blocked or Failed) whose ticket is closed on the board; true when any was settled.
-    private async Task<bool> SettleClosedTicketsAsync(WorkspaceEntity board, string pat, IReadOnlyList<BoardTicket> tickets,
-        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IPrCreationService prs, ISessionRepository sessionsRepo,
-        CancellationToken ct)
+    private static bool IsClosed(BoardTicket t) => string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase);
+
+    // Stopped tasks a person finished (merged the change, or closed the ticket); true when any was settled. One pull request
+    // read per stopped task, so every few minutes is enough.
+    private async Task<bool> SettleStoppedAsync(WorkspaceEntity board, string pat, IReadOnlyList<BoardTicket> tickets,
+        IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IServiceProvider sp, CancellationToken ct)
     {
-        var closed = tickets.Where(t => string.Equals(t.State, "CLOSED", StringComparison.OrdinalIgnoreCase))
-            .Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
-        var over = sessions.Where(s => s.Status is "Blocked" or "Failed" && closed.Contains((s.RepoOwner, s.RepoName, s.IssueNumber))
-            && !stops.IsRunning(board.TenantId, s.Id) && !workflows.IsRunning(board.TenantId, s.Id)).ToList();
+        if (_stoppedSweep.TryGetValue(board.Id, out var last) && DateTimeOffset.UtcNow - last < TimeSpan.FromMinutes(5)) { return false; }
+        _stoppedSweep[board.Id] = DateTimeOffset.UtcNow;
+        var tenant = board.TenantId;
+        var closed = tickets.Where(IsClosed).Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
         var settled = false;
-        foreach (var s in over)
+        foreach (var s in sessions.Where(s => s.Status is "Blocked" or "Failed" && s.IssueNumber.HasValue
+            && !stops.IsRunning(tenant, s.Id) && !workflows.IsRunning(tenant, s.Id)))
         {
-            var line = await ClosedTickets.SettleAsync(prs, sessionsRepo, s, repos[s.Id].ToList(),
-                r => BoardTaskService.RepoDescriptor(board, board.TenantId, r.Owner, r.Repo, r.DefaultBranch, pat), ct).ConfigureAwait(false);
-            if (line is null) { continue; }
-            log.Add(board.TenantId, board.Id, line);
+            WorkspaceDescriptor Describe(SessionRepoEntity r) => BoardTaskService.RepoDescriptor(board, tenant, r.Owner, r.Repo, r.DefaultBranch, pat);
+            var ofTask = repos[s.Id].ToList();
+            var outcome = await StoppedTasks.SettleAsync(sp.GetRequiredService<IPrCreationService>(), sp.GetRequiredService<ISessionRepository>(), s, ofTask,
+                closed.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)), Describe, ct).ConfigureAwait(false);
+            if (outcome is null) { continue; }
+            // Merged by a person: the tracker ticket follows (GitHub closes its issue from "Closes #N").
+            if (outcome.Merged) { await TicketWrites.MoveAsync(sp, board, Describe(ofTask[0]), s.IssueNumber, TicketMilestone.Merged, ct).ConfigureAwait(false); }
+            log.Add(tenant, board.Id, outcome.Line);
             settled = true;
         }
         return settled;

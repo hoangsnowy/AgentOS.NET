@@ -96,8 +96,21 @@ public static class TaskFailure
     private static readonly TaskFailureInfo Unknown = new("unknown", "The AI couldn't finish this task",
         "See the details below. Trying again often works.", TaskFailureAction.TryAgain, "Try again");
 
-    /// <summary>The run failed only because no computer was connected to run it.</summary>
-    public static bool IsOfflineComputer(string? error) => Explain(error) is { Kind: "computer-offline" };
+    // How a run that found no computer ends (RemoteAgentLlmClient, IRemoteAgentBroker), as the Coding agent reports it.
+    private static readonly string[] OfflineErrors = ["No remote dev runner connected", "No paired runner connected"];
+    private const string CallFailed = "LLM call failed: ";
+
+    /// <summary>The run never happened, because no computer was connected. Only the transport's own error counts, at the start of
+    /// the text: a run that did happen may quote these words (a log, this very code).</summary>
+    public static bool IsOfflineComputer(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) { return false; }
+        var text = error.StartsWith(CallFailed, StringComparison.Ordinal) ? error[CallFailed.Length..] : error;
+        return OfflineErrors.Any(e => text.StartsWith(e, StringComparison.Ordinal));
+    }
+
+    /// <summary>The run never happened and nothing failed: the AI plan said "not now", or no computer was there.</summary>
+    public static bool NeverRan(string? error) => AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(error) || IsOfflineComputer(error);
 
     /// <summary>Explain <paramref name="error"/>; null/blank → null (nothing failed).</summary>
     public static TaskFailureInfo? Explain(string? error)

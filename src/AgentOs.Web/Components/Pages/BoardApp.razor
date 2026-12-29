@@ -819,7 +819,7 @@ else if (_tab == Tab.Autopilot)
                     else if (ComputerWait.IsWaiting(b.Id) && mode != AgentOs.Web.Services.Orchestration.AutopilotMode.Off)
                     {
                         <div class="board-failure" data-kind="computer-offline" role="status">
-                            <strong><Icon Name="clock" Size="13" /> Waiting for your computer</strong>
+                            <strong><Icon Name="clock" Size="13" /> Waiting for the computer</strong>
                             <span>@AgentOs.Web.Services.Orchestration.ComputerWait.Sentence</span>
                         </div>
                     }
@@ -2822,7 +2822,11 @@ else if (_tab == Tab.Sessions)
         try
         {
             var actions = await Orchestrator.StepAsync(board);
-            if (actions.Count == 0) { OrchestratorLog.Add(_tenantId, board.Id, "Checked: nothing to do right now."); }
+            if (actions.Count == 0)
+            {
+                OrchestratorLog.Add(_tenantId, board.Id, ComputerWait.IsWaiting(board.Id)
+                    ? "Checked: still waiting for the computer." : "Checked: nothing to do right now.");
+            }
             await ReloadAll();
             await LoadAutopilotLogAsync();
         }

@@ -36,7 +36,7 @@ public sealed record TicketFlowLive(Guid BoardId, Guid SessionId, int IssueNumbe
 
 /// <summary>Runs ticket workflows. Singleton.</summary>
 public sealed class TicketWorkflowRunner(IServiceScopeFactory scopes, BoardTaskService tasks, OrchestratorLog log, ILogger<TicketWorkflowRunner> logger,
-    RetrospectiveService retrospectives, IPlanLimits planLimits)
+    RetrospectiveService retrospectives, IPlanLimits planLimits, IRemoteAgentBroker broker)
 {
     private readonly ConcurrentDictionary<(string Tenant, Guid Session), Task> _running = new();
     private readonly ConcurrentDictionary<(string Tenant, Guid Session), TicketFlowLive> _live = new();
@@ -67,7 +67,7 @@ public sealed class TicketWorkflowRunner(IServiceScopeFactory scopes, BoardTaskS
             try
             {
                 var (start, limits) = await SeedAsync(board, sessionId, issueNumber, mayMerge, run, flowVersion, f => Entered(key, f)).ConfigureAwait(false);
-                var flow = await TicketWorkflow.RunAsync(new BoardTicketSteps(tasks, scopes, board, pat, planLimits),
+                var flow = await TicketWorkflow.RunAsync(new BoardTicketSteps(tasks, scopes, board, pat, planLimits, broker),
                         start, limits.ChecksTimeout, limits.ChecksPoll, CancellationToken.None)
                     .ConfigureAwait(false);
                 await FinishAsync(board, flow).ConfigureAwait(false);
@@ -148,6 +148,7 @@ public sealed class TicketWorkflowRunner(IServiceScopeFactory scopes, BoardTaskS
             TicketStage.ReadyToMerge => $"#{flow.IssueNumber} · MAF workflow: reviewed and tested — ready for you to merge{steps}.",
             TicketStage.NeedsPerson => $"#{flow.IssueNumber} · MAF workflow: {flow.Reason}{steps}",
             TicketStage.PlanLimited => $"#{flow.IssueNumber} · MAF workflow paused for your computer's plan limit{steps} — Autopilot picks it up after the reset.",
+            TicketStage.ComputerAway => $"#{flow.IssueNumber} · MAF workflow paused: the computer isn't connected{steps} — Autopilot goes on once it is.",
             TicketStage.AwaitingApproval => $"#{flow.IssueNumber} · MAF workflow: {flow.Reason} (Board › Tasks){steps} — Autopilot goes on once it is approved.",
             _ => $"#{flow.IssueNumber} · MAF workflow paused: {flow.Reason}{steps} — Autopilot continues step by step.",
         };

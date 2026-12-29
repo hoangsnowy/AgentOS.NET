@@ -16,11 +16,17 @@ namespace AgentOs.Web.Services.Orchestration;
 
 /// <summary>Ticket workflow steps on a board.</summary>
 public sealed class BoardTicketSteps(BoardTaskService tasks, IServiceScopeFactory scopes, WorkspaceEntity board, string pat,
-    AgentOs.Modules.RemoteAgent.IPlanLimits? planLimits = null) : ITicketSteps
+    AgentOs.Modules.RemoteAgent.IPlanLimits? planLimits = null, AgentOs.Modules.RemoteAgent.IRemoteAgentBroker? broker = null) : ITicketSteps
 {
+    // Whose computer runs the ticket's agents: Autopilot starts its tasks as this member.
+    private string Member => board.AutopilotUserId ?? board.CreatedByUserId ?? string.Empty;
+
     /// <summary>The board's Autopilot member's plan limit, when their computer reported one that hasn't reset yet.</summary>
-    public string? PlanLimited(TicketFlow flow) =>
-        planLimits?.Current(board.TenantId, board.AutopilotUserId ?? board.CreatedByUserId ?? string.Empty)?.Sentence;
+    public string? PlanLimited(TicketFlow flow) => planLimits?.Current(board.TenantId, Member)?.Sentence;
+
+    /// <summary>No computer of the board's Autopilot member is connected.</summary>
+    public bool ComputerAway(TicketFlow flow) =>
+        broker is not null && !broker.HasRunnerFor(new AgentOs.Modules.RemoteAgent.RunnerTarget(board.TenantId, Member));
 
     // The approval policy (E1.5): checked against the task as it stands (its fix round), asked once when never asked.
     public async Task<AgentOs.Domain.Governance.ApprovalCheck> ApprovalAsync(TicketFlow flow, AgentOs.Domain.Governance.ApprovalGate gate, CancellationToken ct)
