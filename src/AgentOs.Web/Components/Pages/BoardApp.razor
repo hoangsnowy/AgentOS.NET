@@ -2406,12 +2406,14 @@ else if (_tab == Tab.Sessions)
         return true;
     }
 
-    private async Task RunSession(RemoteSessionEntity session, string? changeRequest = null)
+    // True when the run started.
+    private async Task<bool> RunSession(RemoteSessionEntity session, string? changeRequest = null)
     {
-        if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return; }
-        if (changeRequest is not null && NoComputerFor(session)) { return; }
-        if (_busyId == session.Id) { return; }
+        if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return false; }
+        if (changeRequest is not null && NoComputerFor(session)) { return false; }
+        if (_busyId == session.Id) { return false; }
         _busyId = session.Id;
+        var runs = false;
         try
         {
             // The run itself lives in BoardTaskService (shared with the project orchestrator); this only reports it.
@@ -2421,6 +2423,7 @@ else if (_tab == Tab.Sessions)
             switch (started)
             {
                 case AgentOs.Web.Services.BoardTasks.TaskStart.Started:
+                    runs = true;
                     _sessionRepos = await Sessions.ListAllReposForTenantAsync(_tenantId);
                     var all = await Sessions.ListForTenantAsync(_tenantId);
                     _sessions = [.. all.Where(TaskVisible)];
@@ -2452,6 +2455,7 @@ else if (_tab == Tab.Sessions)
         {
             _busyId = null;
         }
+        return runs;
     }
 
     // The QA-loop iteration cap a Thorough run advertises (BoardTaskService applies the same clamp).
@@ -2597,10 +2601,10 @@ else if (_tab == Tab.Sessions)
         if (!Demand(s.WorkspaceId, Permission.RunAgents, "ask for changes on this task")) { return; }
         var text = _changesText;
         if (string.IsNullOrWhiteSpace(text)) { return; }
-        if (NoComputerFor(s)) { return; }   // the text stays in the box
+        // Whatever keeps it from starting (no computer, an agent at work on it): the text stays in the box.
+        if (NoComputerFor(s) || !await RunSession(s, text) || _changesFor != s.Id) { return; }
         _changesFor = null;
         _changesText = "";
-        await RunSession(s, text);
     }
 
     // The checks of each open pull request of this task that failed, with the tail of their logs, as the request.

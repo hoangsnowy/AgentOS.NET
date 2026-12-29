@@ -70,6 +70,9 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
     // own clock, as on GitHub.
     protected ImmutableList<TicketDiscussionComment> Comments { get; set; } = [];
     protected TimeSpan TicketClock { get; set; }
+    // The runs that are under way in this server.
+    protected TaskStopRegistry Stops { get; } = new();
+    public static TheoryData<string> Deciders => [AutopilotSettings.Rules, "Orchestrator agent"];
     protected Dictionary<string, string> Settings { get; } = [];
     protected IApprovalStore Approvals { get; } = Substitute.For<IApprovalStore>();
     protected string? CommentsNote { get; set; }
@@ -128,11 +131,10 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
             .AddSingleton(settings).AddSingleton(Tickets).AddSingleton(resolver).AddSingleton(Prs).AddSingleton(Agent).AddSingleton(_lead)
             .AddSingleton(Approvals).AddSingleton(Substitute.For<ITicketFlowStore>()).AddSingleton<IMemoryStore>(new NullMemoryStore()).BuildServiceProvider();
         var scopes = Services.GetRequiredService<IServiceScopeFactory>();
-        var stops = new TaskStopRegistry();
-        var tasks = new BoardTaskService(scopes, Substitute.For<ISessionRunFeed>(), stops, Options.Create(new PipelineOptions()));
+        var tasks = new BoardTaskService(scopes, Substitute.For<ISessionRunFeed>(), Stops, Options.Create(new PipelineOptions()));
         var log = new OrchestratorLog(scopes, NullLogger<OrchestratorLog>.Instance);
         var retrospectives = new RetrospectiveService(scopes, tasks, log, NullLogger<RetrospectiveService>.Instance);
-        _orchestrator = new ProjectOrchestrator(scopes, tasks, stops, Broker, log, NullLogger<ProjectOrchestrator>.Instance,
+        _orchestrator = new ProjectOrchestrator(scopes, tasks, Stops, Broker, log, NullLogger<ProjectOrchestrator>.Instance,
             new PreviewService(Substitute.For<IRunnerPreviewBroker>(), scopes),
             new TicketWorkflowRunner(scopes, tasks, log, NullLogger<TicketWorkflowRunner>.Instance, retrospectives, Limits, Broker),
             retrospectives, Limits, new TicketFlowService(scopes, NullLogger<TicketFlowService>.Instance), Computers,

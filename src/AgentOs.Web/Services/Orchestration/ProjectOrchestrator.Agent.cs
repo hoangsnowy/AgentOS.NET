@@ -72,7 +72,7 @@ public sealed partial class ProjectOrchestrator
         // rejected or that nobody can approve. And a task that is out of fix rounds while its computer is away: the agent can't
         // retry it, so it goes to a person now.
         var away = sessions.Where(s => !canCode(s)).Select(s => s.Id).ToHashSet();
-        var computers = string.Join('|', sessions.Where(canCode).Select(s => s.MemberUserId).Distinct().Order(StringComparer.Ordinal));
+        var computers = string.Join('|', sessions.Where(s => s.Status is not ("Closed" or "Merged") && canCode(s)).Select(s => s.MemberUserId).Distinct().Order(StringComparer.Ordinal));
         if (_lastPicture.TryGetValue(board.Id, out var picture) && picture.Computers != computers) { _lastPicture.TryRemove(board.Id, out _); }
         var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval or AutopilotAction.NeedsPerson { FromApproval: true }
             || (a is AutopilotAction.NeedsPerson n && away.Contains(n.SessionId))).ToList();
@@ -302,14 +302,15 @@ public sealed partial class ProjectOrchestrator
         WorkspaceEntity board, string pat, IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IServiceProvider sp, CancellationToken ct)
     {
         var offered = new List<OrchestratorStuckTask>(stuck.Count);
+        var onTracker = TicketWrites.Tracker(board) is not null;
         foreach (var task in stuck)
         {
             var session = sessions.First(s => s.Id == task.SessionId);
             var ticket = await ReadTicketAsync(board, pat, session, sp, ct).ConfigureAwait(false);
             var comments = ticket?.Comments ?? [];
             var waits = session.Status == "Blocked" ? OpenQuestion.Of(repos[session.Id]) : null;
-            var answer = waits is not null ? PersonAnswers.To(waits.Question, session.BlockedAtUtc, comments)
-                : PersonAnswers.Latest(comments, Later(session.BlockedAtUtc, LastCoded(repos[session.Id])));
+            var answer = waits is not null ? PersonAnswers.To(waits.Question, session.BlockedAtUtc, comments, onTracker)
+                : PersonAnswers.Latest(comments, Later(session.BlockedAtUtc, LastCoded(repos[session.Id])), onTracker);
             if (waits is not null && answer is null)
             {
                 // The comments are there, but not who wrote them. (None at all: they couldn't be read this time.)

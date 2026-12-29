@@ -24,11 +24,11 @@ public static class PersonAnswers
     /// <summary>The reply to the latest question on the ticket that nobody acted on yet, or null. For a task that keeps no question
     /// of its own, one that couldn't finish: a question asked before it got there (<paramref name="since"/>) is about something else,
     /// and what is written below it now answers nothing.</summary>
-    public static PersonAnswer? Latest(IReadOnlyList<TicketDiscussionComment> comments, DateTimeOffset? since = null)
+    public static PersonAnswer? Latest(IReadOnlyList<TicketDiscussionComment> comments, DateTimeOffset? since = null, bool onTracker = false)
     {
         ArgumentNullException.ThrowIfNull(comments);
         var ordered = comments.OrderBy(c => c.CreatedAt).ToList();
-        var isOwn = OwnComments(ordered);
+        var isOwn = OwnComments(ordered, onTracker);
         var own = ordered.FindLastIndex(isOwn);
         var open = own >= 0 && TicketDiscussion.IsAgentOsQuestion(ordered[own].Body) && !(ordered[own].CreatedAt < since - ClockDifference);
         return open ? Reply(ordered.Skip(own + 1), acknowledged: false) : null;
@@ -39,18 +39,20 @@ public static class PersonAnswers
     /// maintainers wrote below the comment that asks it, or since the block when the question never reached the ticket. A reply
     /// AgentOS.NET acknowledged counts as well: the task still waits, so the run it started never took place.
     /// </summary>
-    public static PersonAnswer? To(string question, DateTimeOffset? blockedAt, IReadOnlyList<TicketDiscussionComment> comments)
+    public static PersonAnswer? To(string question, DateTimeOffset? blockedAt, IReadOnlyList<TicketDiscussionComment> comments, bool onTracker = false)
     {
         ArgumentNullException.ThrowIfNull(question);
         ArgumentNullException.ThrowIfNull(comments);
         var ordered = comments.OrderBy(c => c.CreatedAt).ToList();
         // GitHub keeps whole seconds.
         var since = blockedAt is { } at ? DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()) : DateTimeOffset.MaxValue;
-        // By its words, or as the one asked since the block: a tracker may have changed the words.
         var words = Words(question);
-        var isOwn = OwnComments(ordered);
-        var asked = ordered.FindLastIndex(c => isOwn(c) && TicketDiscussion.IsAgentOsQuestion(c.Body)
-            && (Words(c.Body).Contains(words, StringComparison.Ordinal) || c.CreatedAt >= since));
+        var isOwn = OwnComments(ordered, onTracker);
+        bool IsQuestion(TicketDiscussionComment c) => isOwn(c) && TicketDiscussion.IsAgentOsQuestion(c.Body);
+        // By its words (a ticket may have two tasks, each with a question). Else the one asked since the block: a tracker may have
+        // changed the words.
+        var asked = ordered.FindLastIndex(c => IsQuestion(c) && Words(c.Body).Contains(words, StringComparison.Ordinal));
+        if (asked < 0) { asked = ordered.FindLastIndex(c => IsQuestion(c) && c.CreatedAt >= since); }
         return asked >= 0
             ? Reply(ordered.Skip(asked + 1), acknowledged: ordered.Skip(asked + 1).Any(c => isOwn(c)))
             : Reply(ordered.Where(c => c.CreatedAt >= since), acknowledged: false);
@@ -60,12 +62,12 @@ public static class PersonAnswers
     private static string Words(string text) => string.Concat(text.Where(char.IsLetterOrDigit));
 
     // AgentOS.NET posts with the board's account. The signature alone isn't enough: a stranger who copies a question below the
-    // maintainer's answer would hide it. (A tracker's service account may hold no role; then there is only the signature.)
-    private static Predicate<TicketDiscussionComment> OwnComments(List<TicketDiscussionComment> ticket)
+    // maintainer's answer would hide it. (A tracker's service account may hold no role in the project; then there is only that.)
+    private static Predicate<TicketDiscussionComment> OwnComments(List<TicketDiscussionComment> ticket, bool onTracker)
     {
         static bool Signed(TicketDiscussionComment c) => TicketDiscussion.IsAgentOsComment(c.Body);
         static bool Trusted(TicketDiscussionComment c) => TicketDiscussion.IsMaintainerAssociation(c.AuthorAssociation) || TicketDiscussion.IsBot(c);
-        return ticket.Exists(c => Signed(c) && Trusted(c)) ? c => Signed(c) && Trusted(c) : Signed;
+        return onTracker && !ticket.Exists(c => Signed(c) && Trusted(c)) ? Signed : c => Signed(c) && Trusted(c);
     }
 
     private static PersonAnswer? Reply(IEnumerable<TicketDiscussionComment> comments, bool acknowledged)

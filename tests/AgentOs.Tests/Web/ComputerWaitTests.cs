@@ -177,8 +177,6 @@ public sealed class ComputerWaitTests : AutopilotPassTestBase
 
     // ── A team: each task runs on its own member's computer ──
 
-    public static TheoryData<string> Deciders => [AutopilotSettings.Rules, "Orchestrator agent"];
-
     [Theory]
     [MemberData(nameof(Deciders))]
     public async Task Pass_AColleaguesTasksWithoutTheirComputer_DoNotHoldUpTheBoard(string decidedBy)

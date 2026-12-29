@@ -252,8 +252,9 @@ public sealed partial class ProjectOrchestrator(
             foreach (var s in sessions.Where(s => s.Status is "Done" or "Merged" or "Closed")) { _offlineResumes.TryRemove(s.Id, out _); }
             foreach (var s in sessions.Where(s => s.Status is "Running" or "Done"))
             {
-                // Its MAF workflow drives it: a running slot, and no step-by-step moves on it.
-                if (workflows.IsRunning(tenant, s.Id))
+                // Its MAF workflow drives it, or an agent works on it while it reads "Done" (the Designer checks its screens): a running
+                // slot, and no step-by-step moves on it.
+                if (workflows.IsRunning(tenant, s.Id) || (s.Status == "Done" && stops.IsRunning(tenant, s.Id)))
                 {
                     planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Running", [], s.FixRounds));
                     continue;
@@ -586,7 +587,9 @@ public sealed partial class ProjectOrchestrator(
             var away = wasCoding && !canCode(s);
             foreach (var r in children.Where(r => away && r.Status is "Pending" or "Running"))
             {
-                await sessionsRepo.UpdateRepoRunResultAsync(tenant, r.Id, "Failed", r.BranchName, r.PrUrl, ComputerWait.CutShort, ct).ConfigureAwait(false);
+                // One that ran with a person's answer waits with it again.
+                var answered = OpenQuestion.In(r.Error) is not null;
+                await sessionsRepo.UpdateRepoRunResultAsync(tenant, r.Id, answered ? "Blocked" : "Failed", r.BranchName, r.PrUrl, answered ? r.Error : ComputerWait.CutShort, ct).ConfigureAwait(false);
             }
             await sessionsRepo.RecomputeSessionStatusForTenantAsync(tenant, s.Id, ct).ConfigureAwait(false);
             if (away)
@@ -595,7 +598,8 @@ public sealed partial class ProjectOrchestrator(
             }
             else if (wasCoding)
             {
-                var restarted = await tasks.StartAsync(tenant, s.Id, ct: ct).ConfigureAwait(false);
+                // (With the answer it was started with, when it waited for one.)
+                var restarted = await tasks.StartAsync(tenant, s.Id, changeRequest: OpenQuestion.Of(children)?.Answer, ct: ct).ConfigureAwait(false);
                 log.Add(tenant, board.Id, restarted == TaskStart.Started
                     ? $"#{s.IssueNumber} was cut short by a restart — started it again."
                     : $"#{s.IssueNumber} was cut short by a restart and couldn't restart: {restarted}.");

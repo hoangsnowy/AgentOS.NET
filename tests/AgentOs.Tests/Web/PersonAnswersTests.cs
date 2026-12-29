@@ -71,9 +71,22 @@ public sealed class PersonAnswersTests
     {
         TicketDiscussionComment[] comments = [C(Question, 1, "NONE"), C("Close it.", 2, "PROJECT_ADMIN"), C(PersonAnswers.Acknowledgement("done."), 3, "NONE")];
 
-        PersonAnswers.Latest(comments[..2]).ShouldBe(new PersonAnswer("Close it.", false));
-        PersonAnswers.Latest(comments).ShouldBeNull();
-        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldBe(new PersonAnswer("Close it.", true));
+        PersonAnswers.Latest(comments[..2], onTracker: true).ShouldBe(new PersonAnswer("Close it.", false));
+        PersonAnswers.Latest(comments, onTracker: true).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments, onTracker: true).ShouldBe(new PersonAnswer("Close it.", true));
+        // On GitHub the board's account always has a role, so a question without one is a stranger's.
+        PersonAnswers.Latest(comments[..2]).ShouldBeNull();
+    }
+
+    // Two tasks of one ticket, each with its question: the answer to the first isn't hidden by the second.
+    [Fact]
+    public void To_TwoQuestionsOnOneTicket_EachHasItsOwnAnswer()
+    {
+        var second = Question.Replace("Can epic #1 be closed?", "Which currency?", StringComparison.Ordinal);
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Yes, close it.", 2), C(second, 3)];
+
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldNotBeNull().Text.ShouldBe("Yes, close it.");
+        PersonAnswers.To("Which currency?", T0, comments).ShouldBeNull();
     }
 
     [Fact]

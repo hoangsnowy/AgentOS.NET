@@ -529,6 +529,56 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Comments.ShouldBeEmpty();
     }
 
+    // The Designer checks the screens for up to half an hour while the task reads "Done". Meanwhile its checks go red: the fix waits,
+    // and is sent as soon as the check is over.
+    [Theory]
+    [MemberData(nameof(Deciders))]
+    public async Task Pass_AnAgentWorksOnATaskThatReadsDone_ItsMovesWait_AndAreMadeAfterwards(string decidedBy)
+    {
+        DecidedBy = decidedBy;
+        Ticket(233);
+        PullRequest(239, PrChecksState.Failed);
+        var id = await Task(233, "Done", null, pr: 239);
+        _ = Orchestrator();
+        using (Stops.Begin(Tenant, id))
+        {
+            for (var i = 0; i < 5; i++) { (await Pass(Member)).ShouldBeEmpty(); }
+        }
+
+        (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>();
+    }
+
+    // The server restarts during the run of an answer given on the Board, and the pull request had been closed before: the ticket
+    // starts over, with the answer.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // the computer is away for a while, too
+    public async Task Pass_ARestartDuringAnAnsweredRunWithoutAPullRequest_StartsAgainWithTheAnswer(bool connected)
+    {
+        Ticket(233);
+        await Task(233, "Running", new OpenQuestion(Question, "Yes.", Missing).Text, repoStatus: "Pending");
+
+        await Pass(connected);
+        await Pass(connected);   // the second look: nothing runs it here
+        if (!connected) { await Pass(Member); }
+
+        await Eventually(() => System.Threading.Tasks.Task.FromResult(Requests().Count == 1));
+        Requests()[0].ShouldStartWith("Yes.");
+    }
+
+    // Somebody who had a task here once comes and goes with their laptop: that is no reason to ask the agent again.
+    [Fact]
+    public async Task Pass_AComputerNoOpenTaskNeeds_ComesAndGoes_TheAgentIsNotAskedAgain()
+    {
+        Decide = Nothing;
+        await Rejected();
+        await Task(1, "Closed", member: "u2");
+
+        for (var i = 0; i < 6; i++) { await Pass(i % 2 == 0 ? [Member] : [Member, "u2"]); }
+
+        Briefs.ShouldHaveSingleItem();
+    }
+
     // …or sends it back: the agent's own move comes too late, and must not cancel the run that is under way.
     [Fact]
     public async Task ASecondStart_LeavesTheRunThatIsUnderWayAlone()
