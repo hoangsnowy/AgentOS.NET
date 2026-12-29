@@ -74,7 +74,7 @@ Don't memorize values — reference these names. Full list in `app.css`; the fam
 | `Icon` | All iconography | Inline SVG, emoji, icon fonts |
 | `Panel` / `.card` | Titled content block | Nest panels >1 deep |
 | `Field` | Label + input + hint wrapper | A naked `<label><input>` |
-| `Toggle` | Boolean setting | A checkbox for an on/off *preference* |
+| `Toggle` | Boolean setting; give it a `Label`, or an `AriaLabel` when the row says it | A checkbox for an on/off *preference* |
 | `Dialog` | Modal confirm / form | A window for a yes/no question |
 | `Dropdown` | Top-bar flyout (clock, user) | Reuse for in-page selects (use `<select class="prefs-select">`) |
 | `ContextMenu` | Right-click menu | A dropdown anchored to the cursor |

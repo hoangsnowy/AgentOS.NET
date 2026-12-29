@@ -1775,11 +1775,12 @@ select {
    Toggle switch
    ================================================================= */
 .toggle {
+    position: relative;   /* its checkbox (sr-only) stays with it: focusing it must not scroll the window */
     display: inline-flex; align-items: center; gap: 8px;
     cursor: pointer;
     user-select: none;
 }
-.toggle input { display: none; }
+.toggle input:focus-visible + .toggle-track { box-shadow: var(--focus-ring); }
 .toggle-track {
     width: 36px; height: 20px;
     background: var(--line-strong);

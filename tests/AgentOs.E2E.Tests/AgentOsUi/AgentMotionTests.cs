@@ -27,6 +27,29 @@ public sealed class AgentMotionTests : IClassFixture<AgentOsPageFixture>
         return win.Locator("label.toggle[title=\"Animations\"]");
     }
 
+    // Without a mouse: Tab reaches the switch, the space bar turns it, and a screen reader hears its name and state.
+    [Fact]
+    public async Task ASwitch_WorksWithTheKeyboard()
+    {
+        if (!AgentOsPageFixture.IsEnabled) { Assert.Skip(AgentOsPageFixture.SkipReason); }
+
+        await _fx.GotoDesktopAsync();
+        await OpenAppearanceAsync();
+        var animations = _fx.Page.GetByRole(AriaRole.Switch, new() { Name = "Animations", Exact = true });
+        await Assertions.Expect(animations).ToBeCheckedAsync();
+        // From the control before it: the slider of the glass strength.
+        await _fx.Page.Locator(".appwin.focused input[type=range]").First.FocusAsync();
+        await _fx.Page.Keyboard.PressAsync("Tab");
+        await Assertions.Expect(animations).ToBeFocusedAsync();
+
+        await _fx.Page.Keyboard.PressAsync("Space");
+        await Assertions.Expect(animations).Not.ToBeCheckedAsync();
+        await Assertions.Expect(_fx.Page.Locator("html")).ToHaveAttributeAsync("data-agent-motion", "off");
+
+        await _fx.Page.Keyboard.PressAsync("Space");
+        await Assertions.Expect(animations).ToBeCheckedAsync();
+    }
+
     [Fact]
     public async Task AnimatedAgents_TurnedOff_StopsMotion_AndPersists()
     {

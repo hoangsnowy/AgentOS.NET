@@ -1,7 +1,10 @@
-@* Toggle — switch input bound by Checked + CheckedChanged. *@
+@* Toggle — switch input bound by Checked + CheckedChanged. The drawn switch is for the eye; the checkbox behind it is what the
+   keyboard and a screen reader use, so it is out of sight (sr-only), never display: none. It needs a name: Label (shown), or
+   AriaLabel / Title when the row's own text is beside it. *@
 
 <label class="toggle @(Checked ? "on" : "")" title="@Title">
-    <input type="checkbox" checked="@Checked" @onchange="OnChange" />
+    <input type="checkbox" role="switch" class="sr-only" checked="@Checked" @onchange="OnChange"
+           aria-label="@(string.IsNullOrEmpty(Label) ? AriaLabel ?? Title : null)" />
     <span class="toggle-track"><span class="toggle-thumb"></span></span>
     @if (!string.IsNullOrEmpty(Label))
     {
@@ -14,6 +17,9 @@
     [Parameter] public EventCallback<bool> CheckedChanged { get; set; }
     [Parameter] public string? Label { get; set; }
     [Parameter] public string? Title { get; set; }
+
+    /// <summary>The switch's name when no <see cref="Label"/> is shown: what the text beside it says.</summary>
+    [Parameter] public string? AriaLabel { get; set; }
 
     private Task OnChange(ChangeEventArgs e)
         => CheckedChanged.InvokeAsync((bool)(e.Value ?? false));

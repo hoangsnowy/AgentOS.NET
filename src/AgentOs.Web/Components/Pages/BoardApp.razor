@@ -592,7 +592,7 @@ else if (_tab == Tab.Idea)
                     {
                         <tr>
                             <td>
-                                <input class="board-ticket-title" @bind="row.Title" />
+                                <input class="board-ticket-title" aria-label="Ticket title" @bind="row.Title" />
                                 @{ var after = _draftRows.Where(o => row.DependsOnKeys.Contains(o.Key)).Select(o => o.Title)
                                        .Concat(row.DependsOnIssues.Select(n => "#" + n)).ToList(); }
                                 @if (after.Count > 0)

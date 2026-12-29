@@ -126,15 +126,15 @@ dotnet user-secrets set "Llm:AzureOpenAi:Endpoint" "https://your-resource.openai
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Repo owner</strong></div>
-                    <input type="text" @bind="_repoOwner" placeholder="your-username" class="prefs-input" />
+                    <input type="text" @bind="_repoOwner" placeholder="your-username" aria-label="Repo owner" class="prefs-input" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Repo name</strong></div>
-                    <input type="text" @bind="_repoName" placeholder="target-repo" class="prefs-input" />
+                    <input type="text" @bind="_repoName" placeholder="target-repo" aria-label="Repo name" class="prefs-input" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Base branch</strong></div>
-                    <input type="text" @bind="_baseBranch" placeholder="main" class="prefs-input" />
+                    <input type="text" @bind="_baseBranch" placeholder="main" aria-label="Base branch" class="prefs-input" />
                 </div>
                 <div class="prefs-actions">
                     <Btn Variant="Btn.ButtonVariant.Primary" OnClick="SaveGithub" Disabled="_savingGithub">@(_savingGithub ? "Saving…" : "Save")</Btn>

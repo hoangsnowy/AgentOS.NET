@@ -33,11 +33,11 @@
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Focus mode</strong><br /><span class="prefs-hint">Mute non-critical notifications (warnings + errors still show).</span></div>
-                    <Toggle Checked="_focus" CheckedChanged="OnFocusChanged" />
+                    <Toggle Checked="_focus" AriaLabel="Focus mode" CheckedChanged="OnFocusChanged" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Auto-minimize on blur</strong><br /><span class="prefs-hint">Send inactive windows to the dock when another is focused.</span></div>
-                    <Toggle Checked="_autoMin" CheckedChanged="OnAutoMinChanged" />
+                    <Toggle Checked="_autoMin" AriaLabel="Auto-minimize on blur" CheckedChanged="OnAutoMinChanged" />
                 </div>
                 break;
             case "appearance":
@@ -47,14 +47,14 @@
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Color scheme</strong><br /><span class="prefs-hint">Light or dark UI palette.</span></div>
-                    <select value="@_theme" @onchange="OnThemeChanged" class="prefs-select">
+                    <select aria-label="Color scheme" value="@_theme" @onchange="OnThemeChanged" class="prefs-select">
                         <option value="light">Light</option>
                         <option value="dark">Dark</option>
                     </select>
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Wallpaper</strong><br /><span class="prefs-hint">Background preset.</span></div>
-                    <select value="@_wall" @onchange="OnWallpaperChanged" class="prefs-select">
+                    <select aria-label="Wallpaper" value="@_wall" @onchange="OnWallpaperChanged" class="prefs-select">
                         <option value="enterprise-light">Enterprise — light slate</option>
                         <option value="enterprise-dark">Enterprise — dark charcoal</option>
                         <option value="aurora">Aurora — violet × cyan</option>
@@ -65,7 +65,7 @@
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Glass strength</strong><br /><span class="prefs-hint">Backdrop blur intensity (0 = flat, 100 = max).</span></div>
                     <div class="prefs-range">
-                        <input type="range" min="0" max="100" value="@_glass" @oninput="OnGlassChanged" />
+                        <input type="range" aria-label="Glass strength" min="0" max="100" value="@_glass" @oninput="OnGlassChanged" />
                         <span class="prefs-range-val">@_glass%</span>
                     </div>
                 </div>
@@ -85,11 +85,11 @@
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>24-hour clock</strong><br /><span class="prefs-hint">Show the top-bar clock as 14:30 instead of 2:30 PM.</span></div>
-                    <Toggle Checked="_clock24" CheckedChanged="OnClock24Changed" />
+                    <Toggle Checked="_clock24" AriaLabel="24-hour clock" CheckedChanged="OnClock24Changed" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Show seconds</strong><br /><span class="prefs-hint">Tick the top-bar clock every second.</span></div>
-                    <Toggle Checked="_clockSeconds" CheckedChanged="OnClockSecondsChanged" />
+                    <Toggle Checked="_clockSeconds" AriaLabel="Show seconds" CheckedChanged="OnClockSecondsChanged" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Time zone</strong><br /><span class="prefs-hint">Read-only — resolved from the host.</span></div>
@@ -103,7 +103,7 @@
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Show toasts</strong></div>
-                    <Toggle Checked="_notifs" CheckedChanged="OnNotifsChanged" />
+                    <Toggle Checked="_notifs" AriaLabel="Show toasts" CheckedChanged="OnNotifsChanged" />
                 </div>
                 <div class="prefs-row">
                     <div class="prefs-label"><strong>Send a test notification</strong></div>
