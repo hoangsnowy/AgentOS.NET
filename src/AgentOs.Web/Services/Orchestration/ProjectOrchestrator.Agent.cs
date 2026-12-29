@@ -43,7 +43,8 @@ public sealed partial class ProjectOrchestrator
     /// <summary>The board as the Orchestrator agent decided on it. When its answer started nothing the picture is settled: the same one
     /// gets the same answer, so it isn't asked again. When it did start something, the same picture only comes back because that never
     /// took place, and the agent chooses again — a few times in a row at most.</summary>
-    private sealed record Picture(string Signature, bool Settled, int Times);
+    /// <param name="Computers">Whose computers were there: one that comes and goes takes its runs with it, and that isn't "nothing came of it".</param>
+    private sealed record Picture(string Signature, bool Settled, int Times, string Computers);
 
     /// <summary>What a pass does next. <paramref name="Settles"/>: the agent decided, and nothing it chose starts a run.</summary>
     private sealed record Decided(IReadOnlyList<AutopilotAction> Actions, bool Settles = false);
@@ -71,6 +72,8 @@ public sealed partial class ProjectOrchestrator
         // rejected or that nobody can approve. And a task that is out of fix rounds while its computer is away: the agent can't
         // retry it, so it goes to a person now.
         var away = sessions.Where(s => !canCode(s)).Select(s => s.Id).ToHashSet();
+        var computers = string.Join('|', sessions.Where(canCode).Select(s => s.MemberUserId).Distinct().Order(StringComparer.Ordinal));
+        if (_lastPicture.TryGetValue(board.Id, out var picture) && picture.Computers != computers) { _lastPicture.TryRemove(board.Id, out _); }
         var resumes = candidates.Where(a => a is AutopilotAction.ResumeTask or AutopilotAction.RequestApproval or AutopilotAction.NeedsPerson { FromApproval: true }
             || (a is AutopilotAction.NeedsPerson n && away.Contains(n.SessionId))).ToList();
         // A task an approval gate stopped (rejected, nobody can approve) or holds at its plan is never retried around it.
@@ -85,6 +88,9 @@ public sealed partial class ProjectOrchestrator
         var freeSlots = Math.Max(0, limits.MaxParallel - running - resumes.Count(AutopilotPlanner.TakesSlot));
         if (stuck.Count == 0 && epics.Count == 0 && !moves.Exists(m => HasAChoice(m.Action, freeSlots)))
         {
+            // What was settled had its effect (a branch brought up to date, its checks running): when the same picture comes back, it
+            // is a new one. One that isn't settled keeps its count.
+            if (_lastPicture.TryGetValue(board.Id, out var before) && before.Settled) { _lastPicture.TryRemove(board.Id, out _); }
             return new(AutopilotPlanner.WithinCaps(resumes, running, testing, limits));
         }
         // What the maintainers wrote about the tasks with findings: the findings alone don't say what was settled since.
@@ -105,7 +111,7 @@ public sealed partial class ProjectOrchestrator
             seen = last.Times;
             if (!last.Settled && seen >= MaxSamePicture)
             {
-                log.Add(tenant, board.Id, $"The same next step was started {MaxSamePicture} times and nothing came of it — Autopilot waits until something changes on the board. Try again on Board › Tasks starts it now.");
+                log.Add(tenant, board.Id, $"The same next step was started {MaxSamePicture} times and nothing came of it — Autopilot waits until something changes on the board.");
                 last = last with { Settled = true };
                 _lastPicture[board.Id] = last;
             }
@@ -137,7 +143,7 @@ public sealed partial class ProjectOrchestrator
         }
         _agentDown.TryRemove(board.Id, out _);
         // Open until the pass has carried the answer out (StepAsync settles it): one that breaks off is decided again, but not for ever.
-        _lastPicture[board.Id] = new Picture(signature, Settled: false, seen + 1);
+        _lastPicture[board.Id] = new Picture(signature, Settled: false, seen + 1, computers);
         if (!string.IsNullOrWhiteSpace(decision.Reasoning)) { log.Add(tenant, board.Id, "Orchestrator: " + decision.Reasoning); }
 
         var byId = moves.ToDictionary(m => m.Id, m => m.Action, StringComparer.Ordinal);
@@ -213,8 +219,13 @@ public sealed partial class ProjectOrchestrator
             var fix = moves.Where(m => !decision.MoveIds.Contains(m.Id)).Select(m => m.Action).OfType<AutopilotAction.FixChecks>()
                 .FirstOrDefault(f => f.IssueNumber == question.IssueNumber);
             var task = stuck.Find(s => s.IssueNumber == question.IssueNumber);
+            if ((fix?.SessionId ?? task?.SessionId) is not { } about) { continue; }
             // A task held at an approval isn't the agent's to go on with, so an answer would lead nowhere.
-            if ((fix?.SessionId ?? task?.SessionId) is not { } about || gated.Contains(about)) { continue; }
+            if (gated.Contains(about))
+            {
+                log.Add(tenant, board.Id, $"#{question.IssueNumber} waits for an approver first, so this isn't asked on its ticket: {question.Question}");
+                continue;
+            }
             var session = sessions.First(s => s.Id == about);
             // A maintainer wrote while the agent was deciding: it decides again with that, instead of asking what may be settled.
             var known = fix is null ? task!.Maintainers : words.GetValueOrDefault(about);
@@ -297,23 +308,24 @@ public sealed partial class ProjectOrchestrator
             var ticket = await ReadTicketAsync(board, pat, session, sp, ct).ConfigureAwait(false);
             var comments = ticket?.Comments ?? [];
             var waits = session.Status == "Blocked" ? OpenQuestion.Of(repos[session.Id]) : null;
-            var answer = waits is null ? PersonAnswers.Latest(comments) : PersonAnswers.To(waits.Question, session.BlockedAtUtc, comments);
+            var answer = waits is not null ? PersonAnswers.To(waits.Question, session.BlockedAtUtc, comments)
+                : PersonAnswers.Latest(comments, Later(session.BlockedAtUtc, LastCoded(repos[session.Id])));
             if (waits is not null && answer is null)
             {
-                if (ticket?.CommentsNote is { } note && _cannotAnswer.TryAdd(session.Id, true))
+                // The comments are there, but not who wrote them. (None at all: they couldn't be read this time.)
+                if (comments.Count > 0 && ticket?.CommentsNote is { } note && _cannotAnswer.TryAdd(session.Id, true))
                 {
                     log.Add(board.TenantId, board.Id, $"#{task.IssueNumber} waits for an answer, and one on its ticket wouldn't count. {note} Answer on Board › Tasks.");
                 }
                 continue;
             }
             if (answer is { Acknowledged: true }) { acknowledged.Add(session.Id); }
-            // New information from a person is worth one more attempt even when the automatic ones are used up.
-            var news = answer is not null || comments.Any(c => c.Role == TicketCommentRole.Maintainer && c.CreatedAt > LastCoded(repos[session.Id]));
             offered.Add(task with
             {
                 PersonAnswer = answer?.Text,
                 Maintainers = WordsOn(ticket, repos[session.Id]),
-                RetriesLeft = news ? Math.Max(1, task.RetriesLeft) : task.RetriesLeft,
+                // An answer is worth one more attempt even when the automatic ones are used up. Only an answer: it is used up by it.
+                RetriesLeft = answer is null ? task.RetriesLeft : Math.Max(1, task.RetriesLeft),
             });
         }
         return offered;
@@ -329,6 +341,8 @@ public sealed partial class ProjectOrchestrator
     }
 
     private static DateTimeOffset? LastCoded(IEnumerable<SessionRepoEntity> changes) => changes.Max(c => c.CompletedAtUtc);
+
+    private static DateTimeOffset? Later(DateTimeOffset? a, DateTimeOffset? b) => a is null || b > a ? b : a;
 
     // The ticket's repo and number, when the task has a ticket.
     private static (WorkspaceDescriptor Repo, int Issue)? Ticket(WorkspaceEntity board, string pat, RemoteSessionEntity session) =>
@@ -382,7 +396,8 @@ public sealed partial class ProjectOrchestrator
 
     // Tasks that stopped: couldn't finish, or blocked for a person — plus those the rules give up on this very pass. Only the
     // ones a retry could run now (`sessions` holds no task whose computer is away).
-    // Work a plan limit or a missing computer cut short isn't stuck (it resumes by rule), so no retry is spent on it.
+    // Work a plan limit or a missing computer cut short isn't stuck (it resumes by rule), so no retry is spent on it. A task a person
+    // stopped isn't either: "Nothing more will happen" until they try it again.
     private List<OrchestratorStuckTask> StuckTasks(IReadOnlyList<BoardTicket> tickets, IReadOnlyList<PlanTicket> planTickets,
         IReadOnlyList<RemoteSessionEntity> sessions, ILookup<Guid, SessionRepoEntity> repos, IReadOnlyList<AutopilotAction> candidates,
         AutopilotLimits limits)
@@ -392,7 +407,7 @@ public sealed partial class ProjectOrchestrator
         var stuck = new List<OrchestratorStuckTask>();
         foreach (var s in sessions.Where(s => s.Status is "Failed" or "Blocked" && !workflows.IsRunning(s.TenantId, s.Id)
                      && s.IssueNumber.HasValue && openTickets.Contains(s.IssueNumber.GetValueOrDefault())
-                     && !(s.Status == "Failed" && (CutShortByPlanLimit(s, repos) || ResumesWhenConnected(s, repos)))))
+                     && !(s.Status == "Failed" && (CutShortByPlanLimit(s, repos) || ResumesWhenConnected(s, repos) || TaskFailure.IsStopped(s.Error)))))
         {
             var issue = s.IssueNumber.GetValueOrDefault();
             var why = string.Join(" | ", repos[s.Id].Select(r => r.Error).Prepend(s.Error).Where(e => !string.IsNullOrWhiteSpace(e)).Distinct());

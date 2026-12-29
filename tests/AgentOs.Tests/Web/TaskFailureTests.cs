@@ -93,4 +93,15 @@ public sealed class TaskFailureTests
             copy.ShouldNotContain(word, Case.Insensitive);
         }
     }
+
+    // Findings are no failure, whatever words they use: "Try again" would start over on a new branch.
+    [Fact]
+    public void Explain_AChangeWithFindings_IsNoFailure()
+    {
+        var why = TaskFailure.Explain("- List.cs:12: the test failed and timed out", hasFindings: true).ShouldNotBeNull();
+
+        (why.Kind, why.Action).ShouldBe(("findings", TaskFailureAction.AskForChanges));
+        TaskFailure.Explain("the build failed", hasFindings: false)!.Kind.ShouldBe("build");
+        TaskFailure.Explain(null, hasFindings: true).ShouldBeNull();
+    }
 }

@@ -65,6 +65,17 @@ public sealed class PersonAnswersTests
         PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldBe(new PersonAnswer("Close it.", false));
     }
 
+    // A tracker's service account may hold no role in the project: then the signature has to do.
+    [Fact]
+    public void TheBoardsOwnAccountHoldsNoRole_ItsQuestionStillCounts()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1, "NONE"), C("Close it.", 2, "PROJECT_ADMIN"), C(PersonAnswers.Acknowledgement("done."), 3, "NONE")];
+
+        PersonAnswers.Latest(comments[..2]).ShouldBe(new PersonAnswer("Close it.", false));
+        PersonAnswers.Latest(comments).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldBe(new PersonAnswer("Close it.", true));
+    }
+
     [Fact]
     public void Latest_AReplyThatQuotesTheQuestion_IsAnAnswer() =>
         PersonAnswers.Latest([C(Question, 1), C("> " + Question.ReplaceLineEndings("\n> ") + "\n\nYes.", 2)]).ShouldNotBeNull().Text.ShouldEndWith("Yes.");
@@ -82,15 +93,37 @@ public sealed class PersonAnswersTests
         PersonAnswers.To("Can epic #1 be closed?", T0.AddHours(1), comments).ShouldBe(new PersonAnswer("Try once more", true));
     }
 
-    // Written after the rules had stopped the task and before the agent asked; or below a question that never got there.
+    // What was written before the question is no answer to it. When it never got to the ticket, what came since the block is.
     [Fact]
-    public void To_WhatWasWrittenSinceTheBlock_Counts_OlderWordsDont()
+    public void To_OnlyWhatCameAfterTheQuestion_OrSinceTheBlockWhenItIsNotThere()
     {
-        var blocked = T0.AddMinutes(10).AddMilliseconds(700);   // the comment's time has no milliseconds
-        TicketDiscussionComment[] comments = [C("Looks good so far", 9), C("Use euros", 10), C(Question, 11)];
+        var blocked = T0.AddMinutes(10).AddMilliseconds(700);   // a comment's time has no milliseconds
 
-        PersonAnswers.To("Can epic #1 be closed?", blocked, comments).ShouldBe(new PersonAnswer("Use euros", false));
-        PersonAnswers.To("Another question?", T0.AddMinutes(12), comments).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", blocked, [C("I'll look at it this week.", 10), C(Question, 11)]).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", blocked, [C("Looks good so far", 9), C("Use euros", 10)]).ShouldBe(new PersonAnswer("Use euros", false));
+        PersonAnswers.To("Another question?", T0.AddMinutes(12), [C(Question, 1), C("Yes.", 2)]).ShouldBeNull();
+    }
+
+    // Jira and Azure DevOps bring Markdown back in their own way; a question asked since the block is this one, whatever its words.
+    [Theory]
+    [InlineData("Can `epic #1` be **closed**?")]
+    [InlineData("Something else entirely?")]
+    public void To_AQuestionInOtherWords_IsFound(string onTheTicket)
+    {
+        var asked = Question.Replace("Can epic #1 be closed?", onTheTicket, StringComparison.Ordinal);
+
+        PersonAnswers.To("Can epic #1 be closed?", T0, [C("Before", 1), C(asked, 2), C("Yes.", 3)]).ShouldBe(new PersonAnswer("Yes.", false));
+    }
+
+    // Asked before the task got where it is now (it ran again since): what somebody writes below it answers nothing.
+    [Fact]
+    public void Latest_AQuestionAboutAnEarlierState_IsNotOpenAnyMore()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Nice work so far!", 60)];
+
+        PersonAnswers.Latest(comments, T0.AddMinutes(30)).ShouldBeNull();
+        PersonAnswers.Latest(comments, T0).ShouldNotBeNull();
+        PersonAnswers.Latest(comments, T0.AddMinutes(3)).ShouldNotBeNull();   // the ticket's clock isn't this server's
     }
 
     [Theory]

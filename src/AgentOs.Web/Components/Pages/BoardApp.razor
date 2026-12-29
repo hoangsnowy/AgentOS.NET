@@ -977,7 +977,8 @@ else if (_tab == Tab.Sessions)
                             </Btn>
                         </td>
                     </tr>
-                    @if (s.Status != "Running" && AgentOs.Web.Services.TaskFailure.Explain(s.Error) is { } why)
+                    @if (s.Status != "Running" && AgentOs.Web.Services.TaskFailure.Explain(s.Error,
+                        hasFindings: s.Status == "Done" && SessionReposFor(s.Id).Any(r => r.Status is "ChangesRequested" or "Rejected")) is { } why)
                     {
                         <tr class="board-activity-tr">
                             <td colspan="@(TeamView ? 7 : 6)">
@@ -2414,7 +2415,9 @@ else if (_tab == Tab.Sessions)
         try
         {
             // The run itself lives in BoardTaskService (shared with the project orchestrator); this only reports it.
-            var started = await TaskService.StartAsync(_tenantId, session.Id, changeRequest, _cliProfile, keepAnswer: true);
+            var started = changeRequest is null
+                ? await TaskService.StartAsync(_tenantId, session.Id, cliProfile: _cliProfile)
+                : await TaskService.SendAsync(_tenantId, session.Id, changeRequest, _cliProfile);
             switch (started)
             {
                 case AgentOs.Web.Services.BoardTasks.TaskStart.Started:
@@ -2423,6 +2426,9 @@ else if (_tab == Tab.Sessions)
                     _sessions = [.. all.Where(TaskVisible)];
                     Toasts.Show("Board", $"Task #{session.IssueNumber} started — the AI is working on it. You can close this window.", ToastKind.Ok);
                     StartPolling();
+                    break;
+                case AgentOs.Web.Services.BoardTasks.TaskStart.AlreadyRunning:
+                    Toasts.Show("Board", $"The AI is already working on task #{session.IssueNumber}.", ToastKind.Ok);
                     break;
                 case AgentOs.Web.Services.BoardTasks.TaskStart.BoardNotFound:
                     Toasts.Show("Board", "Board not found — reload and try again.", ToastKind.Err);

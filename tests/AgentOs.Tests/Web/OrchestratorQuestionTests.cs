@@ -125,20 +125,35 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Comments.ShouldHaveSingleItem().Body.ShouldContain(Question);
     }
 
-    // Stop during a review or a test leaves the task Failed and its change where it was. A question must not wake it.
+    // A run that broke during a review or a test leaves the task Failed and its change where it was. A question must not wake it.
     [Theory]
     [InlineData("Pending")]
     [InlineData("Testing")]
-    public async Task Pass_AskingAboutAStoppedTask_DoesNotStartItAgain(string change)
+    public async Task Pass_AskingAboutABrokenTask_DoesNotStartItAgain(string change)
     {
         Ticket(233);
         var id = await Task(233, "Failed", null, pr: 239, repoStatus: change);
-        await Tasks.UpdateRunResultAsync(Tenant, id, "Failed", null, "Stopped — you pressed Stop.", CancellationToken.None);
+        await Tasks.UpdateRunResultAsync(Tenant, id, "Failed", null, "Run failed: disk full", CancellationToken.None);
         Decide = AskFirst;
 
         for (var i = 0; i < 3; i++) { await Pass(Member); }
 
-        (await Read(id)).Task.ShouldSatisfyAllConditions(t => t.Status.ShouldBe("Failed"), t => t.Error.ShouldBe("Stopped — you pressed Stop."));
+        (await Read(id)).Task.ShouldSatisfyAllConditions(t => t.Status.ShouldBe("Failed"), t => t.Error.ShouldBe("Run failed: disk full"));
+        Comments.ShouldHaveSingleItem();
+        Requests().ShouldBeEmpty();
+    }
+
+    // "You stopped this task. Nothing more will happen."
+    [Fact]
+    public async Task Pass_ATaskAPersonStopped_IsLeftAlone()
+    {
+        Ticket(233);
+        await Task(233, "Failed", null, pr: 239, repoStatus: "Done");
+        await Tasks.UpdateRunResultAsync(Tenant, (await Tasks.ListForTenantAsync(Tenant)).Single().Id, "Failed", null, "Stopped — you pressed Stop. Nothing was pushed.", CancellationToken.None);
+
+        (await Pass(Member)).ShouldBeEmpty();   // the scripted agent would try it again
+
+        Briefs.ShouldBeEmpty();
         Requests().ShouldBeEmpty();
     }
 
@@ -224,6 +239,23 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Comments.ShouldBeEmpty();
     }
 
+    // Its plan waits for an approver, and a person started it anyway: the question isn't lost without a word.
+    [Fact]
+    public async Task Pass_TheTaskIsHeldAtItsPlan_TheQuestionIsLogged_NotAsked()
+    {
+        Decide = AskFirst;
+        Settings[ApprovalSettings.PlanKey] = "true";
+        var id = await Rejected();
+        Approvals.GetAsync(Tenant, id, ApprovalGate.Plan, Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(new ApprovalRequest(Guid.NewGuid(), Tenant, Board.Id, id, 233,
+            ApprovalGate.Plan, 0, ApprovalStatus.Pending, "#233", null, "autopilot", DateTimeOffset.UtcNow, null, null, null));
+
+        await Pass(Member);
+
+        (await Read(id)).Task.Status.ShouldBe("Done");
+        Comments.ShouldBeEmpty();
+        (await Log()).ShouldContain($"#233 waits for an approver first, so this isn't asked on its ticket: {Question}");
+    }
+
     // ── Answered ──
 
     // GitHub's times are whole seconds of its own clock: the question often reads older than the block it follows.
@@ -289,12 +321,58 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
     public async Task Pass_TheTicketCannotTellWhoIsAMaintainer_SaysWhereToAnswer_Once()
     {
         Decide = AskFirst;
-        CommentsNote = "The Jira project's roles couldn't be read.";
         await Rejected();
 
+        CommentsNote = null;
+        await Pass(Member);
+        var asked = Comments;
+        Comments = [];                                    // one failed read: nothing is known about the ticket
+        CommentsNote = "GitHub didn't answer.";
+        await Pass(Member);
+        (await Log()).ShouldNotContain(l => l.Contains("wouldn't count", StringComparison.Ordinal));
+        Comments = asked;
+        CommentsNote = "The Jira project's roles couldn't be read.";
         for (var i = 0; i < 3; i++) { await Pass(Member); }
 
         (await Log()).Count(l => l == "#233 waits for an answer, and one on its ticket wouldn't count. The Jira project's roles couldn't be read. Answer on Board › Tasks.").ShouldBe(1);
+    }
+
+    // Written after the rules had stopped the task and before the agent asked: the agent knew it and asked all the same.
+    [Fact]
+    public async Task Pass_ACommentFromBeforeTheQuestion_IsNoAnswerToIt()
+    {
+        Decide = Nothing;
+        var id = await Blocked();
+        await Tasks.UpdateRunResultAsync(Tenant, id, "Done", null, null, CancellationToken.None);
+        await Tasks.RecomputeSessionStatusForTenantAsync(Tenant, id, CancellationToken.None);   // blocked now
+        Settings[AutopilotSettings.ResumeOnTicketAnswerKey] = "false";                            // so the rules leave the comment alone
+        Comment("I'll look at it this week.", later: TimeSpan.FromSeconds(2));
+        TicketClock = TimeSpan.FromSeconds(10);                                                    // the question comes later
+        Decide = AskFirst;
+        await Pass(Member);
+        Comments.Count.ShouldBe(2);
+
+        await Pass(Member);
+
+        Briefs.ShouldHaveSingleItem().Stuck.ShouldHaveSingleItem().Maintainers.ShouldNotBeNull().Digest.ShouldEndWith("I'll look at it this week.");
+        (await Read(id)).Task.Status.ShouldBe("Blocked");
+        Requests().ShouldBeEmpty();
+    }
+
+    // A maintainer's words are shown to the agent; only an answer buys another attempt, or one comment would pay for every failed run.
+    [Fact]
+    public async Task Pass_AComment_BuysNoAttempt()
+    {
+        Decide = Nothing;
+        Settings[AutopilotSettings.ResumeOnTicketAnswerKey] = "false";
+        Ticket(233);
+        PullRequest(239, PrChecksState.Failed);
+        await Task(233, "Blocked", OutOfRounds, pr: 239, fixRounds: 5);
+        Comment("Please keep the old API.", later: SoonAfter);
+
+        await Pass(Member);
+
+        Briefs.ShouldHaveSingleItem().Stuck.ShouldHaveSingleItem().ShouldSatisfyAllConditions(t => t.RetriesLeft.ShouldBe(0), t => t.Maintainers.ShouldNotBeNull());
     }
 
     // The new question never reached the ticket: the answer to an older one isn't taken for it.
@@ -333,6 +411,27 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Comments[^1].Body.ShouldContain(Thanks);
     }
 
+    // …and the rules use it as well when its first run never takes place.
+    [Fact]
+    public async Task Pass_TheRulesTookOver_TheAnsweredRunNeverTookPlace_GoesOnWithTheAnswer()
+    {
+        Decide = AskFirst;
+        var id = await Rejected();
+        await Pass(Member);
+        var repo = (await Read(id)).Repo.Id;
+        RunsReturn(() => NeverRan(repo));
+        DecidedBy = AutopilotSettings.Rules;
+        Comment("They are in.", later: SoonAfter);
+
+        await Pass(Member);
+        await Eventually(async () => (await Read(id)).Task is { Status: "Blocked", FixRounds: 0 });
+        await Pass(Member);
+
+        await Eventually(() => System.Threading.Tasks.Task.FromResult(Requests().Count == 2));
+        Requests()[1].ShouldContain("They are in.");
+        Comments.Count(c => c.Body.Contains(Thanks, StringComparison.Ordinal)).ShouldBe(1);
+    }
+
     // The answer was acknowledged, and its run then met a computer that had just gone: it is used after all, and thanked for once.
     [Fact]
     public async Task Pass_TheAnsweredRunNeverTookPlace_TheAnswerIsUsedLater_AndThankedForOnce()
@@ -353,6 +452,25 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Comments.Count(c => c.Body.Contains(Thanks, StringComparison.Ordinal)).ShouldBe(1);
     }
 
+    // …also when the person had closed the pull request: the ticket starts over, with the answer.
+    [Fact]
+    public async Task AnsweredOnTheBoard_ThePullRequestWasClosed_TheAnswerIsKeptAllTheSame()
+    {
+        Decide = AskFirst;
+        var id = await Rejected();
+        await Pass(Member);
+        var repo = (await Read(id)).Repo.Id;
+        RunsReturn(() => NeverRan(repo));
+        Prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), 239, Arg.Any<CancellationToken>()).Returns(PrState.Closed);
+
+        await OnTheBoard().SendAsync(Tenant, id, "Start over without the new package.");
+        await Eventually(async () => (await Read(id)).Task.Status == "Blocked");
+        await Pass(Member);
+
+        await Eventually(() => System.Threading.Tasks.Task.FromResult(Requests().Count == 2));
+        Requests()[1].ShouldStartWith("Start over without the new package.");
+    }
+
     // Answered on Board › Tasks, where only this server has the answer.
     [Fact]
     public async Task AnsweredOnTheBoard_ItsRunNeverTookPlace_GoesOnWithTheSameAnswer()
@@ -362,8 +480,13 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         await Pass(Member);
         var repo = (await Read(id)).Repo.Id;
         RunsReturn(() => NeverRan(repo));
-        await (await OnTheBoard().BeginStartAsync(Tenant, id, "Yes.\n\nCommit 1a2b3c.", keepAnswer: true)).Completion;
-        (await Read(id)).ShouldSatisfyAllConditions(t => t.Task.Status.ShouldBe("Blocked"), t => OpenQuestion.In(t.Repo.Error).ShouldBe(new OpenQuestion(Question, "Yes.\nCommit 1a2b3c.", Missing)));
+        (await OnTheBoard().SendAsync(Tenant, id, "Yes.\n\nCommit 1a2b3c.")).ShouldBe(TaskStart.Started);
+        await Eventually(async () => (await Read(id)).Task.Status == "Blocked");
+        OpenQuestion.In((await Read(id)).Repo.Error).ShouldBe(new OpenQuestion(Question, "Yes.\nCommit 1a2b3c.", Missing));
+        // The ticket says that it was answered, not what: it may be public.
+        Comments[^1].Body.ShouldContain("answered on the Board");
+        Comments[^1].Body.ShouldNotContain("1a2b3c");
+        TaskFailure.Explain((await Read(id)).Task.Error)!.Headline.ShouldBe("Your answer is waiting");
         RunsReturn(() => new IssueWorkResult(true, [new RepoWorkOutcome(repo, true, "o", "r", "issue-233-ai-fix", "Done.", null)], null));
 
         await Pass(Member);
@@ -374,6 +497,59 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Briefs.ShouldHaveSingleItem();   // the person decided; the agent isn't asked
         (await Read(id)).Repo.Error.ShouldBeNull();   // used: nothing to go on with later
         (await Log()).ShouldContain("#233 goes on with your answer — the run it was for never took place.");
+    }
+
+    // A task without a pull request (an approver refused to open one), and one of a colleague whose AI plan is used up.
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task Pass_AKeptAnswer_StartsWhenItCanRun(bool planUsedUp, int runs)
+    {
+        const string Colleague = "u2";
+        Ticket(233);
+        await Task(233, "Blocked", new OpenQuestion(Question, "Yes.", Missing).Text, member: Colleague);
+        if (planUsedUp) { Limits.Current(Tenant, Colleague).Returns(new PlanLimitHold(new PlanLimit("Claude", "You've hit your session limit", null), DateTimeOffset.UtcNow.AddHours(1))); }
+
+        await Pass(Member, Colleague);
+
+        (await Tasks.ListForTenantAsync(Tenant)).Count(t => t.Status == "Running").ShouldBe(runs);
+    }
+
+    // The agent decides for a minute; a person closes the task meanwhile.
+    [Fact]
+    public async Task Pass_TheTaskIsClosedWhileTheAgentDecides_ItStaysClosed()
+    {
+        Decide = AskFirst;
+        var id = await Rejected();
+        WhileDeciding = () => Tasks.UpdateRunResultAsync(Tenant, id, "Closed", null, null, CancellationToken.None).GetAwaiter().GetResult();
+
+        await Pass(Member);
+
+        (await Read(id)).Task.Status.ShouldBe("Closed");
+        Comments.ShouldBeEmpty();
+    }
+
+    // …or sends it back: the agent's own move comes too late, and must not cancel the run that is under way.
+    [Fact]
+    public async Task ASecondStart_LeavesTheRunThatIsUnderWayAlone()
+    {
+        var id = await Rejected();
+        CancellationToken first = default;
+        Agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            first = c.Arg<CancellationToken>();
+            return new TaskCompletionSource<IssueWorkResult>().Task;
+        });
+        var board = OnTheBoard();
+        (await board.StartAsync(Tenant, id, "Fix it.")).ShouldBe(TaskStart.Started);
+        await Eventually(() => System.Threading.Tasks.Task.FromResult(first.CanBeCanceled));
+
+        (await board.StartAsync(Tenant, id, "Fix it, too.")).ShouldBe(TaskStart.AlreadyRunning);
+        (await board.ReviewAsync(Tenant, id)).ShouldBe(TaskStart.AlreadyRunning);
+        (await board.TestAsync(Tenant, id)).ShouldBe(TaskStart.AlreadyRunning);
+
+        first.IsCancellationRequested.ShouldBeFalse();
+        (await Read(id)).Task.FixRounds.ShouldBe(1);
     }
 
     // A run that broke leaves the old question behind on its change: the task isn't waiting any more, and the agent has to know.
@@ -476,6 +652,23 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         Briefs.Count.ShouldBe(3);
     }
 
+    // Another change was merged first, twice: the branch is brought up to date both times.
+    [Fact]
+    public async Task Pass_ABranchFallsBehindAgain_IsUpdatedAgain()
+    {
+        Board.Autopilot = "BuildAndMerge";
+        Ticket(233);
+        await Task(233, "Done", null, pr: 239, repoStatus: "Accepted");
+        for (var i = 0; i < 4; i++)
+        {
+            PullRequest(239, PrChecksState.Passed);
+            Prs.GetMergeStateAsync(Arg.Any<WorkspaceDescriptor>(), 239, Arg.Any<CancellationToken>()).Returns(PrMergeState.Behind);
+            (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.UpdateBranch>();
+            PullRequest(239, PrChecksState.Pending);   // its checks run again
+            (await Pass(Member)).ShouldBeEmpty();
+        }
+    }
+
     // A computer that comes and goes isn't "nothing came of it": the fix is sent each time it is back.
     [Fact]
     public async Task Pass_TheComputerDropsAgainAndAgain_TheFixIsStillSentWhenItIsBack()
@@ -491,6 +684,24 @@ public sealed class OrchestratorQuestionTests : AutopilotPassTestBase
         }
 
         (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>().IssueNumber.ShouldBe(233);
+    }
+
+    // …a colleague's too, while the board's own member is there all the time.
+    [Fact]
+    public async Task Pass_AColleaguesComputerDropsAgainAndAgain_TheirFixIsStillSentWhenItIsBack()
+    {
+        const string Colleague = "u2";
+        Ticket(233);
+        PullRequest(239, PrChecksState.Failed);
+        var id = await Task(233, "Done", null, pr: 239, member: Colleague);
+        var repo = (await Read(id)).Repo.Id;
+        RunsReturn(() => NeverRan(repo));
+        for (var i = 0; i < 4; i++)
+        {
+            (await Pass(Member, Colleague)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>();
+            await Eventually(async () => (await Read(id)).Task is { Status: "Done", FixRounds: 0 });
+            await Pass(Member);
+        }
     }
 
     // The limit cut the fix short and put the change back as it was: once the plan is open again, it is sent again.

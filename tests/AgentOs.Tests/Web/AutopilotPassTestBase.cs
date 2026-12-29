@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,7 +68,7 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
     protected Func<OrchestratorBrief, OrchestratorDecision>? Decide { get; set; }
     // The ticket's comments: what AgentOS.NET posts ends up here, under the owner's account, and with whole seconds of the ticket's
     // own clock, as on GitHub.
-    protected List<TicketDiscussionComment> Comments { get; } = [];
+    protected ImmutableList<TicketDiscussionComment> Comments { get; set; } = [];
     protected TimeSpan TicketClock { get; set; }
     protected Dictionary<string, string> Settings { get; } = [];
     protected IApprovalStore Approvals { get; } = Substitute.For<IApprovalStore>();
@@ -157,9 +158,12 @@ public abstract class AutopilotPassTestBase : IAsyncDisposable
         Prs.GetFailedChecksAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns("backend: 2 tests failed");
     }
 
-    protected void Comment(string body, string author = "owner", string association = "OWNER", TimeSpan later = default) =>
-        Comments.Add(new TicketDiscussionComment(author, association,
-            DateTimeOffset.FromUnixTimeSeconds((DateTimeOffset.UtcNow + TicketClock + later).ToUnixTimeSeconds()), body));
+    // (An immutable list: a run in the background reads the ticket while a pass writes on it.)
+    protected void Comment(string body, string author = "owner", string association = "OWNER", TimeSpan later = default)
+    {
+        var comment = new TicketDiscussionComment(author, association, DateTimeOffset.FromUnixTimeSeconds((DateTimeOffset.UtcNow + TicketClock + later).ToUnixTimeSeconds()), body);
+        lock (_log) { Comments = Comments.Add(comment); }
+    }
 
     // The run finds no computer: nothing happened, and the change goes back to where it stood.
     protected static IssueWorkResult NeverRan(Guid repo) =>

@@ -240,7 +240,8 @@ public sealed partial class ProjectOrchestrator(
             var openTickets = tickets.Where(t => !IsClosed(t)).Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
             var resumable = sessions.Where(s => s.Status is "Failed" && !workflows.IsRunning(tenant, s.Id)
                 && openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)) && !ClosedPullRequests.IsSuperseded(s, sessions)).ToList();
-            foreach (var s in resumable.Where(s => CutShortByPlanLimit(s, repos)))
+            // (Its own member's plan: the board's Autopilot member's was looked at before this pass.)
+            foreach (var s in resumable.Where(s => CutShortByPlanLimit(s, repos) && planLimits.Current(tenant, s.MemberUserId) is null))
             {
                 planTasks.Add(new PlanTask(s.Id, s.IssueNumber ?? 0, "Failed", [], s.FixRounds) { CutShortByPlanLimit = true });
             }
@@ -530,8 +531,9 @@ public sealed partial class ProjectOrchestrator(
     {
         var tenant = board.TenantId;
         var sessions = sp.GetRequiredService<ISessionRepository>();
-        // Deciding takes a while: somebody may have sent it back meanwhile, and then nothing waits.
-        if ((await sessions.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == ask.SessionId) is not { } task || task.Status == "Running") { return; }
+        // Deciding takes a while: somebody may have sent it back or closed it meanwhile, and then nothing waits.
+        if ((await sessions.ListForTenantAsync(tenant, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == ask.SessionId)
+            is not { Status: not ("Running" or "Closed" or "Merged") } task) { return; }
         var stopped = (await sessions.ListReposForTenantAsync(tenant, task.Id, ct).ConfigureAwait(false)).Where(r => StopsWith(ask, task.Status, r.Status)).ToList();
         foreach (var r in stopped)
         {

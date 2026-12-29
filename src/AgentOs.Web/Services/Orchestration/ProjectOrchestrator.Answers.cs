@@ -32,12 +32,11 @@ public sealed partial class ProjectOrchestrator
         Func<RemoteSessionEntity, bool> canCode, IServiceProvider sp, CancellationToken ct)
     {
         var tenant = board.TenantId;
-        // An answer is used up when its run starts, so it stays unread while there is no computer to run it.
-        var blocked = sessions.Where(s => s.Status == "Blocked" && s.IssueNumber.HasValue && canCode(s)
-            && !stops.IsRunning(tenant, s.Id) && !workflows.IsRunning(tenant, s.Id) && HasOpenChange(repos[s.Id])).ToList();
         var openTickets = tickets.Where(t => !IsClosed(t)).Select(t => (t.RepoOwner, t.RepoName, t.Number)).ToHashSet();
-        blocked.RemoveAll(s => !openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)));
         var free = limits.MaxParallel - sessions.Count(s => s.Status == "Running");
+        // An answer is used up when its run starts, so it stays unread while there is no computer to run it, or no AI plan.
+        var blocked = sessions.Where(s => s.Status == "Blocked" && openTickets.Contains((s.RepoOwner, s.RepoName, s.IssueNumber)) && canCode(s)
+            && planLimits.Current(tenant, s.MemberUserId) is null && !stops.IsRunning(tenant, s.Id) && !workflows.IsRunning(tenant, s.Id)).ToList();
         if (blocked.Count == 0 || free <= 0) { return false; }
 
         var resumed = false;
@@ -57,7 +56,7 @@ public sealed partial class ProjectOrchestrator
         if (!TicketAnswers.Applies(mode, enabled)) { return resumed; }
         var agentDecides = AutopilotSettings.AgentDecides((await settings.GetAsync(AutopilotSettings.DecidedByKey, tenant, ct).ConfigureAwait(false)).Value);
         var sessionsRepo = sp.GetRequiredService<ISessionRepository>();
-        foreach (var s in blocked)
+        foreach (var s in blocked.Where(s => HasOpenChange(repos[s.Id])))
         {
             if (free <= 0) { break; }
             var asked = OpenQuestion.Of(repos[s.Id]) is not null;
@@ -78,7 +77,7 @@ public sealed partial class ProjectOrchestrator
             await sessionsRepo.MarkTicketAnswerForTenantAsync(tenant, s.Id, answeredAt, ct).ConfigureAwait(false);
             // Exactly what Ask for changes does: the same branch and pull request, counted as one more fix round — a
             // person's answer gets its run even when the automatic rounds are used up, and grants no new automatic ones.
-            var started = await tasks.StartAsync(tenant, s.Id, changeRequest: TicketAnswers.Request(decision.Answers), ct: ct).ConfigureAwait(false);
+            var started = await tasks.StartAsync(tenant, s.Id, changeRequest: TicketAnswers.Request(decision.Answers), keepAnswer: asked, ct: ct).ConfigureAwait(false);
             if (started != TaskStart.Started)
             {
                 log.Add(tenant, board.Id, $"#{ticket.Issue}: the maintainer answered on the ticket, but the task couldn't start again: {started}.");

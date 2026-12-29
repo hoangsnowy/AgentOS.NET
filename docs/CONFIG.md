@@ -281,8 +281,9 @@ or the tracker project's administrators and members) and is read from wherever t
 DevOps); what anybody else writes under the question changes nothing. Where a tracker's roles can't be read, no comment counts
 and the Autopilot activity says so. The agent then has the task tried again with the answer, or closes the ticket when the answer
 says so; the Coding agent gets the answer in the person's own words, the question and what was found. An answer on Board › Tasks
-goes straight to the Coding agent. Either way it is used even when its first run never takes place (a plan limit, a computer
-that went away, a restart).
+goes straight to the Coding agent, and the ticket gets a line that says it was answered there (not the answer: a ticket may be
+public). When the answer's run is cut short (a plan limit, a computer that went away, a restart), it starts again with the same
+answer once it can. A task somebody stopped is theirs: neither the agent nor the rules start it again.
 
 What the maintainers wrote on the ticket is shown to the agent with the findings, and it is asked again when they write more,
 so it doesn't ask what is settled. It is asked only when there is something to choose: with every work slot taken and only new
