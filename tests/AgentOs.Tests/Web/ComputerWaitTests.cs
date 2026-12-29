@@ -1,5 +1,5 @@
 // Autopilot and a computer that isn't connected: what waits, what goes on, what is said — as pure rules, and as whole passes
-// over a board with the real task store (only the source control, the computer and the Coding agent are fakes).
+// over a board (AutopilotPassTestBase).
 
 using System;
 using System.Collections.Generic;
@@ -38,10 +38,8 @@ using Xunit;
 
 namespace AgentOs.Tests.Web;
 
-public sealed class ComputerWaitTests : IAsyncDisposable
+public sealed class ComputerWaitTests : AutopilotPassTestBase
 {
-    private const string Tenant = "t1";
-    private const string Member = "u1";
     private const string Colleague = "u2";
     private const string NoRunner = "LLM call failed: No remote dev runner connected for you. Register a runner (POST /runners), start the AgentOS.NET remote agent";
 
@@ -124,134 +122,6 @@ public sealed class ComputerWaitTests : IAsyncDisposable
 
     // ── Whole passes ──
 
-    private readonly DbContextOptions<SessionsDbContext> _db = new DbContextOptionsBuilder<SessionsDbContext>().UseInMemoryDatabase($"computer-{Guid.NewGuid()}").Options;
-    private readonly IPrCreationService _prs = Substitute.For<IPrCreationService>();
-    private readonly IRemoteAgentBroker _broker = Substitute.For<IRemoteAgentBroker>();
-    private readonly IIssueWorkAgent _agent = Substitute.For<IIssueWorkAgent>();
-    private readonly List<BoardTicket> _tickets = [];
-    private readonly List<string> _log = [];
-    private readonly ComputerWait _computers = new();
-    private readonly WorkspaceEntity _board = new()
-    {
-        Id = Guid.NewGuid(), TenantId = Tenant, Name = "Shop", Kind = SourceProviderKind.GitHub, CredentialRef = "c", Autopilot = "Build", AutopilotUserId = Member,
-    };
-    private ServiceProvider? _services;
-    private ProjectOrchestrator? _orchestrator;
-    private readonly HashSet<string> _online = [];
-    // The Orchestrator agent: makes every move it is offered and retries every stuck task. Asked only when it decides.
-    private readonly IAutopilotOrchestrator _lead = Substitute.For<IAutopilotOrchestrator>();
-    private readonly List<OrchestratorBrief> _briefs = [];
-    private Action? _whileDeciding;
-    private string _decidedBy = AutopilotSettings.Rules;
-
-    public async ValueTask DisposeAsync()
-    {
-        _orchestrator?.Dispose();
-        if (_services is not null) { await _services.DisposeAsync(); }
-    }
-
-    private ISessionRepository Tasks => _services!.GetRequiredService<ISessionRepository>();
-
-    private ProjectOrchestrator Orchestrator()
-    {
-        if (_orchestrator is not null) { return _orchestrator; }
-        var tenant = Substitute.For<ITenantContext>();
-        tenant.TenantId.Returns(Tenant);
-        var boards = Substitute.For<IWorkspaceRepository>();
-        boards.GetForTenantAsync(Tenant, _board.Id, Arg.Any<CancellationToken>()).Returns(_board);
-        boards.ListReposForTenantAsync(Tenant, _board.Id, Arg.Any<CancellationToken>()).Returns([]);
-        boards.When(b => b.AddAutopilotEventAsync(Tenant, _board.Id, Arg.Any<string>(), Arg.Any<CancellationToken>())).Do(c => { lock (_log) { _log.Add(c.ArgAt<string>(2)); } });
-        var config = Substitute.For<IAppConfigStore>();
-        config.GetForTenantAsync(Tenant, "c", Arg.Any<CancellationToken>()).Returns("token");
-        var settings = Substitute.For<ISettings>();
-        settings.GetAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(c => new SettingValue(c.ArgAt<string>(0) switch
-        {
-            AutopilotSettings.DecidedByKey => _decidedBy,
-            AutopilotSettings.TicketEngineKey => AutopilotSettings.StepByStep,
-            _ => null,
-        }, SettingSource.Default));
-        var tickets = Substitute.For<IBoardTicketService>();
-        tickets.ListTicketsAsync(Arg.Any<BoardDescriptor>(), Arg.Any<CancellationToken>()).Returns(_ => new BoardTickets([.. _tickets]));
-        var provider = Substitute.For<ISourceProvider>();
-        provider.ReadTicketAsync(Arg.Any<WorkspaceDescriptor>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(new TicketContent("Do it.", []));
-        var resolver = Substitute.For<ISourceProviderResolver>();
-        resolver.TryResolve(SourceProviderKind.GitHub, out Arg.Any<ISourceProvider?>()).Returns(c => { c[1] = provider; return true; });
-        // A started run stays under way: these tests look at what a pass decides, not at the run.
-        _agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>()).Returns(new TaskCompletionSource<IssueWorkResult>().Task);
-        _broker.HasRunnerFor(Arg.Any<RunnerTarget>()).Returns(c => c.Arg<RunnerTarget>().TenantId == Tenant && _online.Contains(c.Arg<RunnerTarget>().MemberUserId));
-        _lead.DecideAsync(Arg.Any<OrchestratorBrief>(), Arg.Any<CancellationToken>()).Returns(c =>
-        {
-            var brief = c.Arg<OrchestratorBrief>();
-            _briefs.Add(brief);
-            _whileDeciding?.Invoke();
-            return new OrchestratorDecision(true, "All of it.", [.. brief.Moves.Select(m => m.Id)], [.. brief.Stuck.Select(t => new OrchestratorRetry(t.IssueNumber, "Try harder."))], [], null);
-        });
-        _services = new ServiceCollection().AddSingleton<ISessionRepository>(new StoredTasks(_db, tenant)).AddSingleton(boards).AddSingleton(config)
-            .AddSingleton(settings).AddSingleton(tickets).AddSingleton(resolver).AddSingleton(_prs).AddSingleton(_agent).AddSingleton(_lead)
-            .AddSingleton(Substitute.For<ITicketFlowStore>()).AddSingleton<IMemoryStore>(new NullMemoryStore()).BuildServiceProvider();
-        var scopes = _services.GetRequiredService<IServiceScopeFactory>();
-        var stops = new TaskStopRegistry();
-        var tasks = new BoardTaskService(scopes, Substitute.For<ISessionRunFeed>(), stops, Options.Create(new PipelineOptions()));
-        var log = new OrchestratorLog(scopes, NullLogger<OrchestratorLog>.Instance);
-        var retrospectives = new RetrospectiveService(scopes, tasks, log, NullLogger<RetrospectiveService>.Instance);
-        var limits = Substitute.For<IPlanLimits>();   // no plan limit: Current answers null
-        _orchestrator = new ProjectOrchestrator(scopes, tasks, stops, _broker, log, NullLogger<ProjectOrchestrator>.Instance,
-            new PreviewService(Substitute.For<IRunnerPreviewBroker>(), scopes),
-            new TicketWorkflowRunner(scopes, tasks, log, NullLogger<TicketWorkflowRunner>.Instance, retrospectives, limits, _broker),
-            retrospectives, limits, new TicketFlowService(scopes, NullLogger<TicketFlowService>.Instance), _computers,
-            new ApprovalGateService(scopes, TimeProvider.System, NullLogger<ApprovalGateService>.Instance));
-        return _orchestrator;
-    }
-
-    private Task<IReadOnlyList<AutopilotAction>> Pass(bool connected) => Pass(connected ? [Member] : []);
-
-    private Task<IReadOnlyList<AutopilotAction>> Pass(params string[] online)
-    {
-        var orchestrator = Orchestrator();
-        _online.Clear();
-        _online.UnionWith(online);
-        return orchestrator.StepAsync(_board);
-    }
-
-    private void PullRequest(int number, PrChecksState checks)
-    {
-        _prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns(PrState.Open);
-        _prs.GetChecksStateAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns(checks);
-        _prs.GetMergeStateAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns(PrMergeState.Clean);
-        _prs.GetFailedChecksAsync(Arg.Any<WorkspaceDescriptor>(), number, Arg.Any<CancellationToken>()).Returns("backend: 2 tests failed");
-    }
-
-    private void Ticket(int number, bool open = true) => _tickets.Add(new BoardTicket($"i{number}", number, $"Ticket {number}", open ? "OPEN" : "CLOSED",
-        BoardTicketKind.Issue, "o", "r", $"https://github.com/o/r/issues/{number}", [StandardLabels.AiReady], null, null));
-
-    private async Task<Guid> Task(int number, string status, string? error = null, int? pr = null, string? repoStatus = null, string member = Member, int daysAgo = 0, string brain = "Quick", int fixRounds = 0)
-    {
-        _ = Orchestrator();
-        var task = new RemoteSessionEntity
-        {
-            Id = Guid.NewGuid(), TenantId = Tenant, WorkspaceId = _board.Id, MemberUserId = member, Title = $"#{number}", Status = status, IssueNumber = number,
-            RepoOwner = "o", RepoName = "r", RepoDefaultBranch = "main", TicketKind = "Issue", Brain = brain, RunOnMachine = true, TicketFlowVersion = 0,
-            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-daysAgo), FixRounds = fixRounds,
-        };
-        await Tasks.AddForTenantAsync(task);
-        await Tasks.AddRepoForTenantAsync(new SessionRepoEntity
-        {
-            Id = Guid.NewGuid(), TenantId = Tenant, SessionId = task.Id, Owner = "o", Repo = "r", DefaultBranch = "main", Status = repoStatus ?? status, Error = error,
-            BranchName = pr is null ? null : $"issue-{number}-ai-fix", PrUrl = pr is null ? null : $"https://github.com/o/r/pull/{pr}",
-        });
-        return task.Id;
-    }
-
-    private async Task<(RemoteSessionEntity Task, SessionRepoEntity Repo)> Read(Guid id) =>
-        ((await Tasks.ListForTenantAsync(Tenant)).Single(s => s.Id == id), (await Tasks.ListReposForTenantAsync(Tenant, id)).Single());
-
-    private async Task<List<string>> Log()
-    {
-        _ = Orchestrator();
-        await System.Threading.Tasks.Task.Yield();
-        lock (_log) { return [.. _log]; }
-    }
-
     [Fact]
     public async Task Pass_NoComputer_StartsNoTicket_SaysSoOnce_ThenStartsItWhenTheComputerIsBack()
     {
@@ -261,12 +131,12 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         (await Pass(connected: false)).ShouldBeEmpty();
 
         (await Tasks.ListForTenantAsync(Tenant)).ShouldBeEmpty();
-        _computers.IsWaiting(_board.Id).ShouldBeTrue();
+        Computers.IsWaiting(Board.Id).ShouldBeTrue();
         (await Log()).ShouldBe([ComputerWait.Sentence]);
 
         (await Pass(connected: true)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.StartTicket>().Number.ShouldBe(125);
         (await Tasks.ListForTenantAsync(Tenant)).ShouldHaveSingleItem().RunOnMachine.ShouldBeTrue();
-        _computers.IsWaiting(_board.Id).ShouldBeFalse();
+        Computers.IsWaiting(Board.Id).ShouldBeFalse();
         (await Log()).ShouldContain(ComputerWait.Back);
     }
 
@@ -277,7 +147,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         await Task(125, "Failed", NoRunner);
 
         (await Pass(connected: false)).ShouldBeEmpty();
-        _computers.IsWaiting(_board.Id).ShouldBeTrue();
+        Computers.IsWaiting(Board.Id).ShouldBeTrue();
 
         (await Pass(connected: true)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.ResumeTask>().IssueNumber.ShouldBe(125);
     }
@@ -307,13 +177,11 @@ public sealed class ComputerWaitTests : IAsyncDisposable
 
     // ── A team: each task runs on its own member's computer ──
 
-    public static TheoryData<string> Deciders => [AutopilotSettings.Rules, "Orchestrator agent"];
-
     [Theory]
     [MemberData(nameof(Deciders))]
     public async Task Pass_AColleaguesTasksWithoutTheirComputer_DoNotHoldUpTheBoard(string decidedBy)
     {
-        _decidedBy = decidedBy;
+        DecidedBy = decidedBy;
         Ticket(1);
         Ticket(2);
         Ticket(3);
@@ -324,7 +192,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         PullRequest(22, PrChecksState.Failed);
 
         (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.StartTicket>().Number.ShouldBe(3);
-        _computers.IsWaiting(_board.Id).ShouldBeTrue();   // the colleague's work does wait, and the Board says so
+        Computers.IsWaiting(Board.Id).ShouldBeTrue();   // the colleague's work does wait, and the Board says so
 
         (await Pass(Member, Colleague)).OfType<AutopilotAction.ResumeTask>().ShouldNotBeEmpty();
     }
@@ -332,7 +200,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     [Fact]
     public async Task Pass_TheColleagueIsBack_TheAgentIsAskedAboutTheirChange()
     {
-        _decidedBy = "Orchestrator agent";
+        DecidedBy = "Orchestrator agent";
         Ticket(2);
         await Task(2, "Done", pr: 22, member: Colleague);
         PullRequest(22, PrChecksState.Failed);
@@ -355,29 +223,29 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     [Fact]
     public async Task Pass_TheComputerGoesWhileTheAgentDecides_TheMoveIsMadeOnceItIsBack()
     {
-        _decidedBy = "Orchestrator agent";
+        DecidedBy = "Orchestrator agent";
         Ticket(3);
-        _whileDeciding = _online.Clear;
+        WhileDeciding = Online.Clear;
 
         (await Pass(Member)).ShouldBeEmpty();
         (await Tasks.ListForTenantAsync(Tenant)).ShouldBeEmpty();
 
-        _whileDeciding = null;
+        WhileDeciding = null;
         (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.StartTicket>().Number.ShouldBe(3);
-        _briefs.Count.ShouldBe(2);
+        Briefs.Count.ShouldBe(2);
     }
 
     [Fact]
     public async Task Pass_ABlockedTaskWithoutItsComputer_IsNotGivenToTheAgentToRetry()
     {
-        _decidedBy = "Orchestrator agent";
+        DecidedBy = "Orchestrator agent";
         Ticket(1);
         Ticket(3);
         var id = await Task(1, "Blocked", "needs a person", member: Colleague);
 
         await Pass(Member);
 
-        _briefs.ShouldHaveSingleItem().Stuck.ShouldBeEmpty();
+        Briefs.ShouldHaveSingleItem().Stuck.ShouldBeEmpty();
         (await Read(id)).Task.ShouldSatisfyAllConditions(t => t.Status.ShouldBe("Blocked"), t => t.FixRounds.ShouldBe(0));
     }
 
@@ -386,12 +254,12 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     [Fact]
     public async Task Pass_AFixThatFoundNoComputer_IsSentAgainOnceItIsBack()
     {
-        _decidedBy = "Orchestrator agent";
+        DecidedBy = "Orchestrator agent";
         Ticket(2);
         var id = await Task(2, "Done", pr: 22);
         PullRequest(22, PrChecksState.Failed);
         var repo = (await Read(id)).Repo;
-        _agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>())
+        Agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>())
             .Returns(new IssueWorkResult(false, [new RepoWorkOutcome(repo.Id, false, "o", "r", "", "", NoRunner)], null));
 
         (await Pass(Member)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.FixChecks>();
@@ -405,7 +273,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     [MemberData(nameof(Deciders))]
     public async Task Pass_AColleaguesTaskOutOfFixRounds_GoesToAPerson_EvenWhileTheyAreAway(string decidedBy)
     {
-        _decidedBy = decidedBy;
+        DecidedBy = decidedBy;
         Ticket(2);
         var id = await Task(2, "Done", pr: 22, member: Colleague, fixRounds: AutopilotLimits.Default.MaxFixRounds);
         PullRequest(22, PrChecksState.Failed);
@@ -427,7 +295,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         await Pass(connected: false);
 
         (await Log()).ShouldContain("#5 was cut short by a restart — started it again.");
-        _computers.IsWaiting(_board.Id).ShouldBeFalse();
+        Computers.IsWaiting(Board.Id).ShouldBeFalse();
     }
 
     [Theory]
@@ -436,11 +304,11 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     public void BoardTicketSteps_ComputerAway_LooksAtTheAutopilotMembersComputer(bool online)
     {
         _ = Orchestrator();
-        if (online) { _online.Add(Member); }
-        _online.Add(Colleague);
-        var steps = new BoardTicketSteps(null!, _services!.GetRequiredService<IServiceScopeFactory>(), _board, "token", null, _broker);
+        if (online) { Online.Add(Member); }
+        Online.Add(Colleague);
+        var steps = new BoardTicketSteps(null!, Services!.GetRequiredService<IServiceScopeFactory>(), Board, "token", null, Broker);
 
-        steps.ComputerAway(new TicketFlow(Tenant, _board.Id, Guid.NewGuid(), 1, true)).ShouldBe(!online);
+        steps.ComputerAway(new TicketFlow(Tenant, Board.Id, Guid.NewGuid(), 1, true)).ShouldBe(!online);
     }
 
     // Cut short by a server restart while the computer is away: it must not stay "Working" for good.
@@ -457,7 +325,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         task.Status.ShouldBe("Failed");
         repo.Error.ShouldBe(ComputerWait.CutShort);
         TaskFailure.Explain(repo.Error)!.Kind.ShouldBe("computer-offline");   // the Board's card says what to do
-        _computers.IsWaiting(_board.Id).ShouldBeTrue();
+        Computers.IsWaiting(Board.Id).ShouldBeTrue();
         (await Pass(connected: true)).ShouldHaveSingleItem().ShouldBeOfType<AutopilotAction.ResumeTask>();
     }
 
@@ -466,7 +334,7 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     {
         Ticket(205);
         var id = await Task(205, "Blocked", "open requests", pr: 207);
-        _prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), 207, Arg.Any<CancellationToken>()).Returns(PrState.Merged);
+        Prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), 207, Arg.Any<CancellationToken>()).Returns(PrState.Merged);
 
         await Pass(connected: false);
 
@@ -481,10 +349,10 @@ public sealed class ComputerWaitTests : IAsyncDisposable
     {
         var id = await Task(125, "Done", "- Viewer.tsx:42: off-by-one", pr: 238, repoStatus: "ChangesRequested");
         var repo = (await Read(id)).Repo;
-        _agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>())
+        Agent.RunAsync(Arg.Any<IssueWorkRequest>(), Arg.Any<CancellationToken>())
             .Returns(new IssueWorkResult(false, [new RepoWorkOutcome(repo.Id, false, "o", "r", "", "", NoRunner)], null));
-        _prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), 238, Arg.Any<CancellationToken>()).Returns(PrState.Open);
-        var tasks = new BoardTaskService(_services!.GetRequiredService<IServiceScopeFactory>(), Substitute.For<ISessionRunFeed>(), new TaskStopRegistry(), Options.Create(new PipelineOptions()));
+        Prs.GetStateAsync(Arg.Any<WorkspaceDescriptor>(), 238, Arg.Any<CancellationToken>()).Returns(PrState.Open);
+        var tasks = new BoardTaskService(Services!.GetRequiredService<IServiceScopeFactory>(), Substitute.For<ISessionRunFeed>(), new TaskStopRegistry(), Options.Create(new PipelineOptions()));
 
         var run = await tasks.BeginStartAsync(Tenant, id, "Fix the off-by-one.");
         await run.Completion;
@@ -493,52 +361,5 @@ public sealed class ComputerWaitTests : IAsyncDisposable
         task.FixRounds.ShouldBe(0);
         task.Status.ShouldBe("Done");
         (after.Status, after.Error, after.PrUrl).ShouldBe(("ChangesRequested", "- Viewer.tsx:42: off-by-one", "https://github.com/o/r/pull/238"));
-    }
-
-    /// <summary>The real task store over an in-memory database, a context per call (a pass and a run work side by side). Only the
-    /// lists that are raw Postgres reads are answered here.</summary>
-    private sealed class StoredTasks(DbContextOptions<SessionsDbContext> options, ITenantContext tenant) : ISessionRepository
-    {
-        private async Task<T> With<T>(Func<SessionRepository, Task<T>> call)
-        {
-            await using var db = new SessionsDbContext(options);
-            return await call(new SessionRepository(db, tenant));
-        }
-
-        private async Task With(Func<SessionRepository, Task> call)
-        {
-            await using var db = new SessionsDbContext(options);
-            await call(new SessionRepository(db, tenant));
-        }
-
-        public async Task<IReadOnlyList<RemoteSessionEntity>> ListForTenantAsync(string tenantId, CancellationToken ct = default)
-        {
-            await using var db = new SessionsDbContext(options);
-            return await db.Sessions.IgnoreQueryFilters().AsNoTracking().Where(s => s.TenantId == tenantId).ToListAsync(ct);
-        }
-
-        public async Task<IReadOnlyList<SessionRepoEntity>> ListAllReposForTenantAsync(string tenantId, CancellationToken ct = default)
-        {
-            await using var db = new SessionsDbContext(options);
-            return await db.SessionRepos.IgnoreQueryFilters().AsNoTracking().Where(r => r.TenantId == tenantId).ToListAsync(ct);
-        }
-
-        public Task<IReadOnlyList<RemoteSessionEntity>> ListAsync(int limit, int offset, CancellationToken ct) => throw new NotSupportedException();
-        public Task<RemoteSessionEntity?> GetAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
-        public Task AddAsync(RemoteSessionEntity session, CancellationToken ct) => With(r => r.AddAsync(session, ct));
-        public Task<bool> CloseAsync(Guid id, DateTimeOffset closedAtUtc, CancellationToken ct) => With(r => r.CloseAsync(id, closedAtUtc, ct));
-        public Task AddForTenantAsync(RemoteSessionEntity session, CancellationToken ct) => With(r => r.AddForTenantAsync(session, ct));
-        public Task<bool> CloseForTenantAsync(string tenantId, Guid id, DateTimeOffset closedAtUtc, CancellationToken ct) => With(r => r.CloseForTenantAsync(tenantId, id, closedAtUtc, ct));
-        public Task<bool> UpdateRunResultAsync(string tenantId, Guid id, string status, string? prUrl, string? errorMessage, CancellationToken ct) =>
-            With(r => r.UpdateRunResultAsync(tenantId, id, status, prUrl, errorMessage, ct));
-        public async Task<IReadOnlyList<SessionRepoEntity>> ListReposForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) =>
-            [.. (await ListAllReposForTenantAsync(tenantId, ct)).Where(r => r.SessionId == sessionId)];
-        public Task AddRepoForTenantAsync(SessionRepoEntity repo, CancellationToken ct) => With(r => r.AddRepoForTenantAsync(repo, ct));
-        public Task<bool> UpdateRepoRunResultAsync(string tenantId, Guid repoId, string status, string? branchName, string? prUrl, string? error, CancellationToken ct) =>
-            With(r => r.UpdateRepoRunResultAsync(tenantId, repoId, status, branchName, prUrl, error, ct));
-        public Task<bool> RecomputeSessionStatusForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.RecomputeSessionStatusForTenantAsync(tenantId, sessionId, ct));
-        public Task IncrementFixRoundsForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.IncrementFixRoundsForTenantAsync(tenantId, sessionId, ct));
-        public Task DecrementFixRoundsForTenantAsync(string tenantId, Guid sessionId, CancellationToken ct) => With(r => r.DecrementFixRoundsForTenantAsync(tenantId, sessionId, ct));
-        public Task SetTicketFlowVersionForTenantAsync(string tenantId, Guid sessionId, int version, CancellationToken ct) => With(r => r.SetTicketFlowVersionForTenantAsync(tenantId, sessionId, version, ct));
     }
 }

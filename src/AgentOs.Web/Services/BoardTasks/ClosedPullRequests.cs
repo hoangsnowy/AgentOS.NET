@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using AgentOs.Domain.Workspaces;
 using AgentOs.Modules.Sessions.Persistence;
 using AgentOs.Modules.Sessions.Persistence.Entities;
+using AgentOs.Web.Services.Orchestration;
 
 namespace AgentOs.Web.Services.BoardTasks;
 
@@ -46,11 +47,13 @@ internal static class ClosedPullRequests
             {
                 continue;
             }
-            await sessions.UpdateRepoRunResultAsync(tenantId, repo.Id, "Pending", null, null, null, ct).ConfigureAwait(false);
+            // A question the task waits with stays, with its answer, until a run has used it.
+            var kept = OpenQuestion.In(repo.Error) is null ? null : repo.Error;
+            await sessions.UpdateRepoRunResultAsync(tenantId, repo.Id, "Pending", null, null, kept, ct).ConfigureAwait(false);
             repo.Status = "Pending";
             repo.BranchName = null;
             repo.PrUrl = null;
-            repo.Error = null;
+            repo.Error = kept;
             closed.Add(number);
         }
         return closed;

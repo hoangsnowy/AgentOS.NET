@@ -67,9 +67,12 @@ public static class TicketAnswers
     /// The decision for a blocked task. <paramref name="blockedAt"/> is when it became Blocked; a task blocked before that
     /// was recorded falls back to <paramref name="taskCreatedAt"/>; the orchestrator never lets it get here without an
     /// <paramref name="answeredAt"/> (it stamps one on first sight, so only answers written from then on count).
+    /// <paramref name="asked"/>: the task waits with a question of the Orchestrator agent (<see cref="OpenQuestion"/>), so what is
+    /// written answers it. The comments' times don't show that: the question goes up right after the block, and the ticket's clock
+    /// isn't this server's.
     /// </summary>
     public static TicketAnswerDecision Decide(AutopilotMode mode, bool enabled, bool orchestratorDecides,
-        DateTimeOffset? blockedAt, DateTimeOffset? answeredAt, DateTimeOffset taskCreatedAt, IReadOnlyList<TicketDiscussionComment>? comments)
+        DateTimeOffset? blockedAt, DateTimeOffset? answeredAt, DateTimeOffset taskCreatedAt, IReadOnlyList<TicketDiscussionComment>? comments, bool asked = false)
     {
         if (!enabled) { return TicketAnswerDecision.None(TicketAnswerOutcome.TurnedOff); }
         if (mode == AutopilotMode.Off) { return TicketAnswerDecision.None(TicketAnswerOutcome.NotBuilding); }
@@ -85,7 +88,7 @@ public static class TicketAnswers
         // The newest thing AgentOS.NET said before the newest answer: a question asked since the block means these answer it.
         var newest = answers[^1].CreatedAt;
         var lastAgentOs = ordered.LastOrDefault(c => c.CreatedAt <= newest && !TicketDiscussion.IsBot(c) && TicketDiscussion.IsAgentOsComment(c.Body));
-        var answersAQuestion = lastAgentOs is not null && lastAgentOs.CreatedAt > cutoff && TicketDiscussion.IsAgentOsQuestion(lastAgentOs.Body);
+        var answersAQuestion = asked || (lastAgentOs is not null && lastAgentOs.CreatedAt > cutoff && TicketDiscussion.IsAgentOsQuestion(lastAgentOs.Body));
         if (answersAQuestion && orchestratorDecides)
         {
             return new TicketAnswerDecision(TicketAnswerOutcome.LeftToOrchestrator, answers, newest, true);
@@ -103,17 +106,8 @@ public static class TicketAnswers
         ArgumentNullException.ThrowIfNull(answers);
         var parts = answers.Select(c => $"— {SafeLogin(c.Author)} on {c.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC:\n"
             + Clip(c.Body.Trim(), TicketDiscussion.MaxCommentChars)).ToList();
-        // Newest kept first when the budget runs out.
-        var kept = new List<string>();
-        var used = 0;
-        for (var i = parts.Count - 1; i >= 0; i--)
-        {
-            if (kept.Count > 0 && used + parts[i].Length + 2 > MaxRequestChars) { break; }
-            kept.Add(parts[i]);
-            used += parts[i].Length + 2;
-        }
-        kept.Reverse();
-        var sb = new StringBuilder(used + 400);
+        var kept = NewestWithin(parts, MaxRequestChars);
+        var sb = new StringBuilder(kept.Sum(k => k.Length + 2) + 400);
         sb.Append(answers.Count == 1
             ? "The project's maintainer answered on the ticket:\n\n"
             : "The project's maintainer answered on the ticket (oldest first, newest last):\n\n");
@@ -125,6 +119,22 @@ public static class TicketAnswers
         sb.Append("\n\nContinue on the same branch and pull request. Do what the answer says — where answers differ, the newest one wins — "
             + "and say in the pull request what you changed because of it.");
         return sb.ToString();
+    }
+
+    /// <summary>The newest of <paramref name="parts"/> (oldest first, as they come back) that fit <paramref name="maxChars"/>
+    /// together; the newest one always stays.</summary>
+    internal static List<string> NewestWithin(IReadOnlyList<string> parts, int maxChars)
+    {
+        var kept = new List<string>();
+        var used = 0;
+        for (var i = parts.Count - 1; i >= 0; i--)
+        {
+            if (kept.Count > 0 && used + parts[i].Length + 2 > maxChars) { break; }
+            kept.Add(parts[i]);
+            used += parts[i].Length + 2;
+        }
+        kept.Reverse();
+        return kept;
     }
 
     // A login as GitHub allows it (letters, digits, '-'), at most 40 characters.

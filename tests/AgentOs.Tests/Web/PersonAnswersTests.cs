@@ -17,7 +17,8 @@ public sealed class PersonAnswersTests
     private const string Question = "### ❓ AgentOS.NET needs you\n\nCan epic #1 be closed?\n\n<sub>Asked by the AgentOS.NET Orchestrator agent.</sub>";
     private const string Evidence = "### ✅ AgentOS.NET acceptance — passed\n\n<sub>Run by the AgentOS.NET Testing agent.</sub>";
 
-    private static TicketComment C(string body, int minutes) => new("hoangsnowy", body, T0.AddMinutes(minutes));
+    // AgentOS.NET posts with the owner's account, so its own comments carry the same author.
+    private static TicketDiscussionComment C(string body, int minutes, string association = "OWNER") => new("hoangsnowy", association, T0.AddMinutes(minutes), body);
 
     [Fact]
     public void Latest_NoQuestion_NoAnswer() =>
@@ -29,7 +30,7 @@ public sealed class PersonAnswersTests
 
     [Fact]
     public void Latest_RepliesAfterTheQuestion_AreTheAnswer() =>
-        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2), C("M1 is done.", 3)]).ShouldBe("Yes, close it.\n\nM1 is done.");
+        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2), C("M1 is done.", 3)]).ShouldBe(new PersonAnswer("Yes, close it.\n\nM1 is done.", false));
 
     [Fact]
     public void Latest_AfterTheAcknowledgement_TheReplyIsUsedUp() =>
@@ -42,6 +43,101 @@ public sealed class PersonAnswersTests
     [Fact]
     public void Latest_OtherSignedCommentAfterTheQuestion_IsNotAQuestionToAnswer() =>
         PersonAnswers.Latest([C(Question, 1), C(Evidence, 2), C("ok", 3)]).ShouldBeNull();
+
+    // Anybody can write on a public repository, and the agent acts on an answer: it closes the ticket or sends the task back.
+    [Theory]
+    [InlineData("NONE")]
+    [InlineData("CONTRIBUTOR")]
+    [InlineData("")]
+    public void Latest_NotAMaintainer_IsNoAnswer(string association)
+    {
+        PersonAnswers.Latest([C(Question, 1), C("Yes, close it.", 2, association)]).ShouldBeNull();
+        PersonAnswers.Latest([C(Question, 1), C("No!", 2, association), C("Close it.", 3, "PROJECT_ADMIN")]).ShouldBe(new PersonAnswer("Close it.", false));
+    }
+
+    // Somebody copies the look of a question, or of an acknowledgement, below the maintainer's answer to hide it.
+    [Fact]
+    public void AStrangersCopyOfAgentOsWords_HidesNoAnswer()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Close it.", 2), C(Question, 3, "NONE"), C(PersonAnswers.Acknowledgement("done."), 4, "NONE")];
+
+        PersonAnswers.Latest(comments).ShouldBe(new PersonAnswer("Close it.", false));
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldBe(new PersonAnswer("Close it.", false));
+    }
+
+    // A tracker's service account may hold no role in the project: then the signature has to do.
+    [Fact]
+    public void TheBoardsOwnAccountHoldsNoRole_ItsQuestionStillCounts()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1, "NONE"), C("Close it.", 2, "PROJECT_ADMIN"), C(PersonAnswers.Acknowledgement("done."), 3, "NONE")];
+
+        PersonAnswers.Latest(comments[..2], onTracker: true).ShouldBe(new PersonAnswer("Close it.", false));
+        PersonAnswers.Latest(comments, onTracker: true).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments, onTracker: true).ShouldBe(new PersonAnswer("Close it.", true));
+        // On GitHub the board's account always has a role, so a question without one is a stranger's.
+        PersonAnswers.Latest(comments[..2]).ShouldBeNull();
+    }
+
+    // Two tasks of one ticket, each with its question: the answer to the first isn't hidden by the second.
+    [Fact]
+    public void To_TwoQuestionsOnOneTicket_EachHasItsOwnAnswer()
+    {
+        var second = Question.Replace("Can epic #1 be closed?", "Which currency?", StringComparison.Ordinal);
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Yes, close it.", 2), C(second, 3)];
+
+        PersonAnswers.To("Can epic #1 be closed?", T0, comments).ShouldNotBeNull().Text.ShouldBe("Yes, close it.");
+        PersonAnswers.To("Which currency?", T0, comments).ShouldBeNull();
+    }
+
+    [Fact]
+    public void Latest_AReplyThatQuotesTheQuestion_IsAnAnswer() =>
+        PersonAnswers.Latest([C(Question, 1), C("> " + Question.ReplaceLineEndings("\n> ") + "\n\nYes.", 2)]).ShouldNotBeNull().Text.ShouldEndWith("Yes.");
+
+    [Fact]
+    public void Latest_MoreThanFits_KeepsTheNewestReply() =>
+        PersonAnswers.Latest([C(Question, 1), C(new string('a', 1_900), 2), C("In the end: " + new string('b', 1_000), 3)]).ShouldNotBeNull().Text.ShouldStartWith("In the end: b");
+
+    // A task that still waits with its question although the reply was acknowledged: the run it started never took place.
+    [Fact]
+    public void To_AnAcknowledgedReply_StillCounts()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Try once more", 2), C(PersonAnswers.Acknowledgement("trying again."), 3)];
+
+        PersonAnswers.To("Can epic #1 be closed?", T0.AddHours(1), comments).ShouldBe(new PersonAnswer("Try once more", true));
+    }
+
+    // What was written before the question is no answer to it. When it never got to the ticket, what came since the block is.
+    [Fact]
+    public void To_OnlyWhatCameAfterTheQuestion_OrSinceTheBlockWhenItIsNotThere()
+    {
+        var blocked = T0.AddMinutes(10).AddMilliseconds(700);   // a comment's time has no milliseconds
+
+        PersonAnswers.To("Can epic #1 be closed?", blocked, [C("I'll look at it this week.", 10), C(Question, 11)]).ShouldBeNull();
+        PersonAnswers.To("Can epic #1 be closed?", blocked, [C("Looks good so far", 9), C("Use euros", 10)]).ShouldBe(new PersonAnswer("Use euros", false));
+        PersonAnswers.To("Another question?", T0.AddMinutes(12), [C(Question, 1), C("Yes.", 2)]).ShouldBeNull();
+    }
+
+    // Jira and Azure DevOps bring Markdown back in their own way; a question asked since the block is this one, whatever its words.
+    [Theory]
+    [InlineData("Can `epic #1` be **closed**?")]
+    [InlineData("Something else entirely?")]
+    public void To_AQuestionInOtherWords_IsFound(string onTheTicket)
+    {
+        var asked = Question.Replace("Can epic #1 be closed?", onTheTicket, StringComparison.Ordinal);
+
+        PersonAnswers.To("Can epic #1 be closed?", T0, [C("Before", 1), C(asked, 2), C("Yes.", 3)]).ShouldBe(new PersonAnswer("Yes.", false));
+    }
+
+    // Asked before the task got where it is now (it ran again since): what somebody writes below it answers nothing.
+    [Fact]
+    public void Latest_AQuestionAboutAnEarlierState_IsNotOpenAnyMore()
+    {
+        TicketDiscussionComment[] comments = [C(Question, 1), C("Nice work so far!", 60)];
+
+        PersonAnswers.Latest(comments, T0.AddMinutes(30)).ShouldBeNull();
+        PersonAnswers.Latest(comments, T0).ShouldNotBeNull();
+        PersonAnswers.Latest(comments, T0.AddMinutes(3)).ShouldNotBeNull();   // the ticket's clock isn't this server's
+    }
 
     [Theory]
     [InlineData("issue-42-ai-fix", 42)]

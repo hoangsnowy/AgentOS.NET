@@ -20,6 +20,9 @@ public sealed class RemoteSessionEntity
 
     public string Title { get; set; } = string.Empty;
 
+    /// <summary>The longest <see cref="Title"/> that can be stored.</summary>
+    public const int MaxTitleLength = 200;
+
     /// <summary>Draft → Active → Closed (or Failed).</summary>
     public string Status { get; set; } = "Draft";
 

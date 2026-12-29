@@ -42,13 +42,17 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
         1. "moves": which legal moves to make now, in order. Each start / fix / review / test / design move takes one free slot;
            merges and branch updates take none. Prefer what unblocks the most other tickets (a ticket many others
            depend on), then fixes of nearly-done work over starting new work, then priority. Leave slots free only
-           with a reason. Never invent a move id.
+           with a reason. Never invent a move id. A fix helps only when an agent can supply what is missing: when it needs
+           something only a person has (a decision, data, an account, access), don't make the move and don't just leave
+           it — ask about it (3).
         2. "retries": stuck tasks worth another attempt (only while retriesLeft > 0), each with concrete guidance for
            the Coding agent — what went wrong last time, read from the situation, and what to do differently. Do not
            retry when the situation shows a problem only a person can solve (missing access, a product decision, an
            external service) — ask instead.
-        3. "questions": for a stuck task that needs a person, ONE precise question they can answer quickly (what you
-           need to know or decide), not a status report. Never ask again what a person already answered.
+        3. "questions": for a stuck task, or a fix you don't make because it needs a person: ONE precise question they can
+           answer quickly (what you need to know, get or have decided), not a status report. The task then waits, and
+           the answer comes back to you. When the maintainers' comments shown with it already settle it, make the move
+           or retry instead. Never ask again what a person already answered.
         4. "closes": a ticket to close — a stuck ticket ONLY when the person's answer says it is done or no longer
            wanted; an EPIC (listed below) when every piece of its scope is closed or merged on the board (no open
            ticket left for it). The reason is posted on the ticket: summarise what was delivered.
@@ -121,7 +125,11 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
         sb.Append("Board state:\n").Append(UntrustedText.Wrap("board-state", b.Snapshot, maxChars: 24_000)).Append("\n\n");
         sb.Append("Legal moves this pass:\n");
         if (b.Moves.Count == 0) { sb.Append("(none)\n"); }
-        foreach (var m in b.Moves) { sb.Append("- ").Append(m.Id).Append(" [").Append(m.Kind).Append("] ").Append(m.Description).Append('\n'); }
+        foreach (var m in b.Moves)
+        {
+            sb.Append("- ").Append(m.Id).Append(" [").Append(m.Kind).Append("] ").Append(m.Description).Append('\n');
+            AppendMaintainers(sb, m.Maintainers);
+        }
         sb.Append("\nStuck tasks:\n");
         if (b.Stuck.Count == 0) { sb.Append("(none)\n"); }
         foreach (var s in b.Stuck)
@@ -129,6 +137,7 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
             sb.Append("- #").Append(s.IssueNumber.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(s.Title)
               .Append(" (retriesLeft ").Append(s.RetriesLeft.ToString(CultureInfo.InvariantCulture)).Append("): ")
               .Append(UntrustedText.Wrap("situation", s.Situation, maxChars: 3_000)).Append('\n');
+            AppendMaintainers(sb, s.Maintainers);
             if (!string.IsNullOrWhiteSpace(s.PersonAnswer))
             {
                 sb.Append("  A person answered your question: ").Append(UntrustedText.Wrap("person-answer", s.PersonAnswer, maxChars: 2_000)).Append('\n');
@@ -155,8 +164,19 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
         return sb.ToString();
     }
 
+    private static void AppendMaintainers(StringBuilder sb, MaintainerWords? words)
+    {
+        if (words is null) { return; }
+        sb.Append("  The maintainers on its ticket, newest last");
+        if (words.CodedUntil is { } ended)
+        {
+            sb.Append(" (its last coding run ended on ").Append(ended.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)).Append(" UTC)");
+        }
+        sb.Append(": ").Append(UntrustedText.Wrap("ticket-discussion", words.Digest, maxChars: 1_500)).Append('\n');
+    }
+
     /// <summary>Reads the decision; drops anything outside the brief (unknown move ids, retries of tasks that aren't
-    /// stuck or have no retries left, questions about tasks that aren't stuck).</summary>
+    /// stuck or have no retries left, questions about tasks that are neither stuck nor a fix left undone).</summary>
     internal static OrchestratorDecision Parse(string content, OrchestratorBrief brief)
     {
         var start = content.LastIndexOf("{\"reasoning\"", StringComparison.Ordinal);
@@ -172,7 +192,10 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
                 .Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim())
                 .Where(legal.Contains).Distinct(StringComparer.Ordinal).ToList();
             var retryable = brief.Stuck.Where(s => s.RetriesLeft > 0).Select(s => s.IssueNumber).ToHashSet();
-            var stuck = brief.Stuck.Select(s => s.IssueNumber).ToHashSet();
+            // A person can be asked about a stuck task, and about a fix the agent leaves undone — not about a ticket it moves on.
+            var askable = brief.Stuck.Select(s => s.IssueNumber)
+                .Concat(brief.Moves.Where(m => m.Kind == OrchestratorMove.Fix).Select(m => m.IssueNumber))
+                .Except(brief.Moves.Where(m => moves.Contains(m.Id)).Select(m => m.IssueNumber)).ToHashSet();
             var retries = Array(root, "retries")
                 .Select(e => new OrchestratorRetry(Int(e, "issue"), Clip(Str(e, "guidance"), MaxGuidanceChars)))
                 .Where(r => retryable.Contains(r.IssueNumber) && r.Guidance.Length > 0)
@@ -180,7 +203,7 @@ public sealed class AutopilotOrchestratorAgent(ILlmClientFactory factory, ILogge
             var retried = retries.Select(r => r.IssueNumber).ToHashSet();
             var questions = Array(root, "questions")
                 .Select(e => new OrchestratorQuestion(Int(e, "issue"), Clip(Str(e, "question"), MaxQuestionChars)))
-                .Where(q => stuck.Contains(q.IssueNumber) && !retried.Contains(q.IssueNumber) && q.Question.Length > 0)
+                .Where(q => askable.Contains(q.IssueNumber) && !retried.Contains(q.IssueNumber) && q.Question.Length > 0)
                 .DistinctBy(q => q.IssueNumber).ToList();
             // Closing is a person's decision: only for a ticket whose stuck task carries their answer.
             var answered = brief.Stuck.Where(s => !string.IsNullOrWhiteSpace(s.PersonAnswer)).Select(s => s.IssueNumber).ToHashSet();

@@ -894,22 +894,6 @@ else if (_tab == Tab.Sessions)
                     <tr>
                         <td>
                             @s.Title
-                            @if (s.Status != "Running" && AgentOs.Web.Services.TaskFailure.Explain(s.Error) is { } why)
-                            {
-                                @* Failure card: what happened in one line, what to do, ONE action; the raw text under Details. *@
-                                <div class="board-failure" role="status" data-kind="@why.Kind">
-                                    <strong>@why.Headline</strong>
-                                    <span class="muted">@why.Advice</span>
-                                    <div class="board-failure-actions">
-                                        <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Primary"
-                                             OnClick="@(() => OnFailureAction(s, why.Action))" Disabled="@(_busyId == s.Id)">@why.ActionLabel</Btn>
-                                        <details class="prefs-details board-failure-details">
-                                            <summary>Details</summary>
-                                            <pre>@s.Error</pre>
-                                        </details>
-                                    </div>
-                                </div>
-                            }
                         </td>
                         <td><code>@BoardName(s.WorkspaceId)</code></td>
                         <td>
@@ -965,10 +949,13 @@ else if (_tab == Tab.Sessions)
                             }
                             @if (s.Status is "Done" or "Failed" or "Blocked" && HasOpenChange(s.Id))
                             {
-                                <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => TestTask(s))" Disabled="@(_busyId == s.Id || !Can(s.WorkspaceId, Permission.RunAgents))"
-                                     aria-label="@($"Test task #{s.IssueNumber} against its acceptance criteria")">
-                                    <Icon Name="check" Size="13" /> Test it
-                                </Btn>
+                                @if (SessionReposFor(s.Id).Any(AgentOs.Web.Services.BoardTasks.BoardTaskService.IsTestable))
+                                {
+                                    <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => TestTask(s))" Disabled="@(_busyId == s.Id || !Can(s.WorkspaceId, Permission.RunAgents))"
+                                         aria-label="@($"Test task #{s.IssueNumber} against its acceptance criteria")">
+                                        <Icon Name="check" Size="13" /> Test it
+                                    </Btn>
+                                }
                                 <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => ToggleChanges(s.Id))" aria-expanded="@(_changesFor == s.Id)">
                                     <Icon Name="pencil" Size="13" /> Ask for changes
                                 </Btn>
@@ -990,6 +977,28 @@ else if (_tab == Tab.Sessions)
                             </Btn>
                         </td>
                     </tr>
+                    @if (s.Status != "Running" && AgentOs.Web.Services.TaskFailure.Explain(s.Error,
+                        hasFindings: s.Status == "Done" && SessionReposFor(s.Id).Any(r => r.Status is "ChangesRequested" or "Rejected")) is { } why)
+                    {
+                        <tr class="board-activity-tr">
+                            <td colspan="@(TeamView ? 7 : 6)">
+                                @* Failure card: what happened (or what the AI asks) in one line, what to do, ONE action; the raw text under Details. *@
+                                <div class="board-failure" role="status" data-kind="@why.Kind">
+                                    <strong>@why.Headline</strong>
+                                    @if (why.Question is { } question) { <span>@question</span> }
+                                    <span class="muted">@why.Advice</span>
+                                    <div class="board-failure-actions">
+                                        <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Primary"
+                                             OnClick="@(() => OnFailureAction(s, why.Action))" Disabled="@(_busyId == s.Id)">@why.ActionLabel</Btn>
+                                        <details class="prefs-details board-failure-details">
+                                            <summary>Details</summary>
+                                            <pre>@s.Error</pre>
+                                        </details>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                    }
                     @if (s.Status == "Running" && CurrentStep(s.Id) is var step && step >= 0)
                     {
                         <tr class="board-activity-tr">
@@ -1011,16 +1020,20 @@ else if (_tab == Tab.Sessions)
                             <td colspan="@(TeamView ? 7 : 6)">
                                 @* Review in words: what to change on the open proposed change. The AI continues on the same
                                    branch and pull request; "Fix the failing checks" fills this from the CI log. *@
+                                @{ var answers = AgentOs.Web.Services.Orchestration.OpenQuestion.In(s.Error) is not null; }
                                 <div class="board-where board-changes">
-                                    <label class="board-ai-toggle" for="@($"changes-{s.Id}")"><strong>What should the AI change?</strong></label>
+                                    <label class="board-ai-toggle" for="@($"changes-{s.Id}")"><strong>@(answers ? "Your answer" : "What should the AI change?")</strong></label>
                                     <textarea id="@($"changes-{s.Id}")" class="prefs-input" rows="4" @bind="_changesText"
-                                              placeholder="e.g. The second test is wrong: reload the page before checking the duplicate email."></textarea>
+                                              placeholder="@(answers ? "e.g. Yes. Use euros everywhere, dollars only on the invoice." : "e.g. The second test is wrong: reload the page before checking the duplicate email.")"></textarea>
                                     <div class="board-failure-actions">
                                         <Btn Size="Btn.ButtonSize.Sm" Variant="Btn.ButtonVariant.Primary" OnClick="@(() => SendChanges(s))"
                                              Disabled="@(_busyId == s.Id || string.IsNullOrWhiteSpace(_changesText) || !Can(s.WorkspaceId, Permission.RunAgents))">Send to the AI</Btn>
-                                        <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => FixFailingChecks(s))" Disabled="@(_busyId == s.Id || _loadingChecks || !Can(s.WorkspaceId, Permission.RunAgents))">
-                                            @(_loadingChecks ? "Reading the checks…" : "Fix the failing checks")
-                                        </Btn>
+                                        @if (!answers)
+                                        {
+                                            <Btn Size="Btn.ButtonSize.Sm" OnClick="@(() => FixFailingChecks(s))" Disabled="@(_busyId == s.Id || _loadingChecks || !Can(s.WorkspaceId, Permission.RunAgents))">
+                                                @(_loadingChecks ? "Reading the checks…" : "Fix the failing checks")
+                                            </Btn>
+                                        }
                                     </div>
                                 </div>
                             </td>
@@ -2393,24 +2406,32 @@ else if (_tab == Tab.Sessions)
         return true;
     }
 
-    private async Task RunSession(RemoteSessionEntity session, string? changeRequest = null)
+    // True when the run started.
+    private async Task<bool> RunSession(RemoteSessionEntity session, string? changeRequest = null)
     {
-        if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return; }
-        if (changeRequest is not null && NoComputerFor(session)) { return; }
-        if (_busyId == session.Id) { return; }
+        if (!Demand(session.WorkspaceId, Permission.RunAgents, "run this task")) { return false; }
+        if (changeRequest is not null && NoComputerFor(session)) { return false; }
+        if (_busyId == session.Id) { return false; }
         _busyId = session.Id;
+        var runs = false;
         try
         {
             // The run itself lives in BoardTaskService (shared with the project orchestrator); this only reports it.
-            var started = await TaskService.StartAsync(_tenantId, session.Id, changeRequest, _cliProfile);
+            var started = changeRequest is null
+                ? await TaskService.StartAsync(_tenantId, session.Id, cliProfile: _cliProfile)
+                : await TaskService.SendAsync(_tenantId, session.Id, changeRequest, _cliProfile);
             switch (started)
             {
                 case AgentOs.Web.Services.BoardTasks.TaskStart.Started:
+                    runs = true;
                     _sessionRepos = await Sessions.ListAllReposForTenantAsync(_tenantId);
                     var all = await Sessions.ListForTenantAsync(_tenantId);
                     _sessions = [.. all.Where(TaskVisible)];
                     Toasts.Show("Board", $"Task #{session.IssueNumber} started — the AI is working on it. You can close this window.", ToastKind.Ok);
                     StartPolling();
+                    break;
+                case AgentOs.Web.Services.BoardTasks.TaskStart.AlreadyRunning:
+                    Toasts.Show("Board", $"The AI is already working on task #{session.IssueNumber}.", ToastKind.Ok);
                     break;
                 case AgentOs.Web.Services.BoardTasks.TaskStart.BoardNotFound:
                     Toasts.Show("Board", "Board not found — reload and try again.", ToastKind.Err);
@@ -2434,6 +2455,7 @@ else if (_tab == Tab.Sessions)
         {
             _busyId = null;
         }
+        return runs;
     }
 
     // The QA-loop iteration cap a Thorough run advertises (BoardTaskService applies the same clamp).
@@ -2579,10 +2601,10 @@ else if (_tab == Tab.Sessions)
         if (!Demand(s.WorkspaceId, Permission.RunAgents, "ask for changes on this task")) { return; }
         var text = _changesText;
         if (string.IsNullOrWhiteSpace(text)) { return; }
-        if (NoComputerFor(s)) { return; }   // the text stays in the box
+        // Whatever keeps it from starting (no computer, an agent at work on it): the text stays in the box.
+        if (NoComputerFor(s) || !await RunSession(s, text) || _changesFor != s.Id) { return; }
         _changesFor = null;
         _changesText = "";
-        await RunSession(s, text);
     }
 
     // The checks of each open pull request of this task that failed, with the tail of their logs, as the request.

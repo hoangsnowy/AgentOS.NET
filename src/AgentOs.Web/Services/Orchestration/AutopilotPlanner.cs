@@ -119,6 +119,9 @@ public abstract record AutopilotAction(string Why)
 
         /// <summary>An approval gate stopped it (rejected, or nobody can approve): no automatic retry may go around it.</summary>
         public bool FromApproval { get; init; }
+
+        /// <summary>What the Orchestrator agent asks about it: kept on the task (<see cref="OpenQuestion"/>) and posted on its ticket.</summary>
+        public string? Question { get; init; }
     }
 
     /// <summary>Ask an approver to approve <paramref name="Gate"/> of the task's current change (E1.5); the task waits.</summary>

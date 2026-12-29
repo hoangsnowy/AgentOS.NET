@@ -28,7 +28,11 @@ public enum TaskFailureAction
 }
 
 /// <summary>The explained failure: a short headline, one sentence of what to do, and the action button.</summary>
-public sealed record TaskFailureInfo(string Kind, string Headline, string Advice, TaskFailureAction Action, string ActionLabel);
+public sealed record TaskFailureInfo(string Kind, string Headline, string Advice, TaskFailureAction Action, string ActionLabel)
+{
+    /// <summary>What the Orchestrator agent asks, when the task waits for the answer.</summary>
+    public string? Question { get; init; }
+}
 
 /// <summary>Maps a stored task/repo error to <see cref="TaskFailureInfo"/>.</summary>
 public static class TaskFailure
@@ -40,9 +44,11 @@ public static class TaskFailure
 
     private const string TellTheAi = "Tell the AI what to do";
 
+    private static readonly string[] StoppedTexts = ["Stopped — you pressed Stop", "Stopped by you"];
+
     private static readonly (string Kind, string[] Needles, string Headline, string Advice, TaskFailureAction Action, string Label)[] Rules =
     [
-        ("stopped", ["Stopped — you pressed Stop", "Stopped by you"],
+        ("stopped", StoppedTexts,
             "You stopped this task", "Nothing more will happen. Try again whenever you're ready.", TaskFailureAction.TryAgain, "Try again"),
         // Autopilot used up its automatic fixes ("… — needs a person.", AutopilotPlanner + the MAF TicketWorkflow): nothing
         // broke, a decision is missing. Before "tests"/"build", whose needles a reason could share.
@@ -109,13 +115,34 @@ public static class TaskFailure
         return OfflineErrors.Any(e => text.StartsWith(e, StringComparison.Ordinal));
     }
 
+    /// <summary>A person pressed Stop: the task is theirs until they try it again.</summary>
+    public static bool IsStopped(string? error) => error is not null && Array.Exists(StoppedTexts, t => error.StartsWith(t, StringComparison.Ordinal));
+
     /// <summary>The run never happened and nothing failed: the AI plan said "not now", or no computer was there.</summary>
     public static bool NeverRan(string? error) => AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(error) || IsOfflineComputer(error);
+
+    private static readonly TaskFailureInfo Findings = new("findings", "The change needs more work",
+        "The review or the test found something. Autopilot sends it back to the AI; you can also say yourself what to do.", TaskFailureAction.AskForChanges, TellTheAi);
+
+    /// <summary>What the Board says about a task: <paramref name="hasFindings"/> when its change was reviewed or tested and something was
+    /// found — nothing failed then, whatever words the findings (its <paramref name="error"/>) use.</summary>
+    public static TaskFailureInfo? Explain(string? error, bool hasFindings) =>
+        hasFindings && !string.IsNullOrWhiteSpace(error) ? Findings : Explain(error);
 
     /// <summary>Explain <paramref name="error"/>; null/blank → null (nothing failed).</summary>
     public static TaskFailureInfo? Explain(string? error)
     {
         if (string.IsNullOrWhiteSpace(error)) { return null; }
+        // Before every other rule: the text after it is what was found, whatever that says.
+        if (Orchestration.OpenQuestion.In(error) is { } question)
+        {
+            return (question.Answer is null
+                ? new TaskFailureInfo("needs-answer", "The AI has a question for you",
+                    "Answer here or on the ticket, and Autopilot goes on with it.", TaskFailureAction.AskForChanges, "Answer")
+                : new TaskFailureInfo("needs-answer", "Your answer is waiting",
+                    "The run it was for was cut short. Autopilot goes on with your answer by itself.", TaskFailureAction.AskForChanges, "Change your answer"))
+                with { Question = question.Question };
+        }
         // The member's Claude/Codex plan said "not now" — nothing failed (the same detector Autopilot waits on).
         if (AgentOs.Modules.RemoteAgent.PlanLimitDetector.IsPlanLimit(error)) { return PlanLimit; }
         foreach (var r in Rules)

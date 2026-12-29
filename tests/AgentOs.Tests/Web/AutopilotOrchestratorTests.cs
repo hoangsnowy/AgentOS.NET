@@ -43,6 +43,33 @@ public sealed class AutopilotOrchestratorTests
         d.Questions.ShouldHaveSingleItem().IssueNumber.ShouldBe(35); // #15 is retried, #7 isn't stuck
     }
 
+    // A fix only a person can make possible: asked about instead of made. One the agent does make isn't — also when an older task
+    // of the same ticket is stuck — nor a ticket nothing was found on.
+    [Fact]
+    public void Parse_QuestionsAboutAFixItLeavesUndone()
+    {
+        var brief = Brief() with { Moves = [new("M1", "start", 41, "Started #41."), new("M2", OrchestratorMove.Fix, 16, "#16 failed."), new("M3", OrchestratorMove.Fix, 17, "#17 failed.")],
+            Stuck = [new(Guid.NewGuid(), 17, "An older attempt", "Couldn't finish", 0)] };
+
+        var d = AutopilotOrchestratorAgent.Parse("""
+            {"reasoning":"r","moves":["M3"],"retries":[],
+             "questions":[{"issue":41,"question":"?"},{"issue":16,"question":"Can you add the labels?"},{"issue":17,"question":"?"}]}
+            """, brief);
+
+        d.Questions.ShouldHaveSingleItem().ShouldBe(new OrchestratorQuestion(16, "Can you add the labels?"));
+    }
+
+    [Fact]
+    public void User_ShowsWhatTheMaintainerWroteWithTheFix_FencedAsData()
+    {
+        var words = new MaintainerWords("- @owner on 2026-12-29 08:52 UTC: they are in", new DateTimeOffset(2026, 12, 29, 8, 40, 0, TimeSpan.Zero));
+
+        var text = AutopilotOrchestratorAgent.User(Brief() with { Moves = [new("M1", OrchestratorMove.Fix, 16, "#16 failed.") { Maintainers = words }] });
+
+        text.ShouldContain("- M1 [fix] #16 failed.\n  The maintainers on its ticket, newest last (its last coding run ended on 2026-12-29 08:40 UTC): <untrusted kind=\"ticket-discussion\">");
+        text.ShouldContain("they are in");
+    }
+
     [Fact]
     public void Parse_NotJson_DidNotRun() => AutopilotOrchestratorAgent.Parse("thinking…", Brief()).Ran.ShouldBeFalse();
 

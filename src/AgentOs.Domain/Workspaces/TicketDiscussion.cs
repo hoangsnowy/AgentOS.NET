@@ -223,7 +223,7 @@ public static partial class TicketDiscussion
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxChars);
         var lines = ForAgents(comments, MaxCommentsCeiling).Where(c => c.Role == TicketCommentRole.Maintainer)
-            .Select(c => $"- {SafeLogin(c.Author)} on {c.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}: "
+            .Select(c => $"- {SafeLogin(c.Author)} on {c.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC: "
                 + Clip(c.Body.Trim().ReplaceLineEndings(" "), 600))
             .ToList();
         // Newest kept first when the budget runs out.

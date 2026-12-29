@@ -131,10 +131,6 @@ public interface IPrCreationService
     Task<string?> MergeAsync(WorkspaceDescriptor workspace, int number, CancellationToken ct = default) =>
         Task.FromResult<string?>("Merging is not supported for this provider.");
 
-    /// <summary>The comments on issue (or pull request) <paramref name="number"/>, oldest first. Empty when unavailable.</summary>
-    Task<IReadOnlyList<TicketComment>> ListCommentsAsync(WorkspaceDescriptor workspace, int number, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<TicketComment>>([]);
-
     /// <summary>The repository's open pull requests whose head branch starts with <paramref name="headPrefix"/>.</summary>
     Task<IReadOnlyList<OpenPullRequest>> ListOpenPullRequestsAsync(WorkspaceDescriptor workspace, string headPrefix, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<OpenPullRequest>>([]);
@@ -148,9 +144,6 @@ public interface IPrCreationService
     Task<IReadOnlyList<string>?> ListChangedFilesAsync(WorkspaceDescriptor workspace, int number, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<string>?>(null);
 }
-
-/// <summary>A comment on an issue or pull request.</summary>
-public sealed record TicketComment(string Author, string Body, System.DateTimeOffset CreatedAt);
 
 /// <summary>An open pull request and the branch it comes from.</summary>
 public sealed record OpenPullRequest(int Number, string HeadBranch, string HtmlUrl);

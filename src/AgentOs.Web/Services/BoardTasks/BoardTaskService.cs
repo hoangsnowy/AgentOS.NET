@@ -33,12 +33,16 @@ public enum TaskStart
     BoardNotFound,
     NoCodeProject,
     NoGitHubAccess,
+    AlreadyRunning,
 }
 
 /// <summary>A started task step: why it did or didn't start, and the work itself (completed when nothing started) —
 /// awaited by a per-ticket MAF workflow, ignored by fire-and-forget callers.</summary>
 public sealed record TaskRun(TaskStart Status, Task Completion)
 {
+    /// <summary>The request answered the question the task waited with.</summary>
+    public bool Answered { get; init; }
+
     public static implicit operator TaskRun(TaskStart status) => new(status, Task.CompletedTask);
 }
 
@@ -54,6 +58,17 @@ public sealed class BoardTaskService(
 
     /// <summary>A repo a new task works in (the first one is the task's primary repo).</summary>
     public sealed record TaskRepo(string Owner, string Repo, string DefaultBranch, Guid? WorkspaceRepoId);
+
+    // A ticket's title can be longer than a task's. Never half a surrogate pair: the database refuses it.
+    private static string TitleOf(string title)
+    {
+        const int Max = RemoteSessionEntity.MaxTitleLength;
+        return title.Length <= Max ? title : title[..(char.IsHighSurrogate(title[Max - 1]) ? Max - 1 : Max)];
+    }
+
+    /// <summary>A change "Test it" can test: proposed, and not waiting for a person or for the review's changes.</summary>
+    internal static bool IsTestable(SessionRepoEntity change) =>
+        change.Status is "Done" or "Reviewed" or "Accepted" or "Rejected" && !string.IsNullOrEmpty(change.PrUrl) && !string.IsNullOrEmpty(change.BranchName);
 
     /// <summary>Create a task (a draft session + its repos) for a ticket, as <paramref name="memberUserId"/>.</summary>
     public async Task<RemoteSessionEntity> CreateAsync(string tenantId, string memberUserId, Guid boardId, int? issueNumber, string title,
@@ -72,7 +87,7 @@ public sealed class BoardTaskService(
             TenantId = tenantId,
             WorkspaceId = boardId,
             MemberUserId = memberUserId,
-            Title = title,
+            Title = TitleOf(title),
             Status = "Draft",
             IssueNumber = issueNumber,
             RepoOwner = primary.Owner,
@@ -108,19 +123,42 @@ public sealed class BoardTaskService(
     /// Start (or restart) a task. With <paramref name="changeRequest"/> it is a follow-up: each repo that already has a
     /// pull request continues on its branch, unless that pull request was closed (<see cref="ClosedPullRequests"/>). Returns once the work is under way; the run reports on the session feed.
     /// </summary>
+    /// <param name="keepAnswer">A person wrote <paramref name="changeRequest"/> on the Board: when the task waits with a question it is
+    /// the answer, kept on the task until a run has used it (<see cref="AgentOs.Web.Services.Orchestration.OpenQuestion"/>).</param>
     public async Task<TaskStart> StartAsync(string tenantId, Guid sessionId, string? changeRequest = null, string? cliProfile = null,
-        CancellationToken ct = default) =>
-        (await BeginStartAsync(tenantId, sessionId, changeRequest, cliProfile, ct).ConfigureAwait(false)).Status;
+        bool keepAnswer = false, CancellationToken ct = default) =>
+        (await BeginStartAsync(tenantId, sessionId, changeRequest, cliProfile, keepAnswer, ct).ConfigureAwait(false)).Status;
+
+    /// <summary>
+    /// What a person wrote for a task on the Board: the change they ask for, or the answer to the question it waits with. Its ticket
+    /// then says that the question was answered, so that nobody answers it there too — not the answer: a ticket may be public.
+    /// </summary>
+    public async Task<TaskStart> SendAsync(string tenantId, Guid sessionId, string text, string? cliProfile = null, CancellationToken ct = default)
+    {
+        var run = await BeginStartAsync(tenantId, sessionId, text, cliProfile, keepAnswer: true, ct).ConfigureAwait(false);
+        if (run is not { Status: TaskStart.Started, Answered: true }) { return run.Status; }
+        using var scope = scopes.CreateScope();
+        var session = (await scope.ServiceProvider.GetRequiredService<ISessionRepository>().ListForTenantAsync(tenantId, ct).ConfigureAwait(false)).First(s => s.Id == sessionId);
+        var board = await scope.ServiceProvider.GetRequiredService<IWorkspaceRepository>().GetForTenantAsync(tenantId, session.WorkspaceId, ct).ConfigureAwait(false);
+        if (board is not null && session is { IssueNumber: { } issue, RepoOwner: { Length: > 0 } owner, RepoName: { Length: > 0 } name })
+        {
+            var pat = await scope.ServiceProvider.GetRequiredService<IAppConfigStore>().GetForTenantAsync(tenantId, board.CredentialRef, ct).ConfigureAwait(false);
+            await TicketWrites.CommentAsync(scope.ServiceProvider, board, RepoDescriptor(board, tenantId, owner, name, session.RepoDefaultBranch ?? "main", pat ?? string.Empty), issue,
+                AgentOs.Web.Services.Orchestration.PersonAnswers.Acknowledgement("answered on the Board. Trying again with that."), ct).ConfigureAwait(false);
+        }
+        return run.Status;
+    }
 
     /// <summary><see cref="StartAsync"/>, returning the running work too.</summary>
     public async Task<TaskRun> BeginStartAsync(string tenantId, Guid sessionId, string? changeRequest = null, string? cliProfile = null,
-        CancellationToken ct = default)
+        bool keepAnswer = false, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         using var scope = scopes.CreateScope();
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionRepository>();
         var session = (await sessions.ListForTenantAsync(tenantId, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == sessionId);
         if (session is null) { return TaskStart.TaskNotFound; }
+        if (stops.IsRunning(tenantId, sessionId)) { return TaskStart.AlreadyRunning; }
         var board = await scope.ServiceProvider.GetRequiredService<IWorkspaceRepository>()
             .GetForTenantAsync(tenantId, session.WorkspaceId, ct).ConfigureAwait(false);
         if (board is null) { return TaskStart.BoardNotFound; }
@@ -130,6 +168,7 @@ public sealed class BoardTaskService(
             .GetForTenantAsync(tenantId, board.CredentialRef, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(pat)) { return TaskStart.NoGitHubAccess; }
 
+        var answered = keepAnswer && !string.IsNullOrWhiteSpace(changeRequest) && await KeepAnswerAsync(sessions, children, changeRequest, tenantId, ct).ConfigureAwait(false);
         await sessions.UpdateRunResultAsync(tenantId, session.Id, "Running", null, null, ct).ConfigureAwait(false);
         // Try again: a repo that failed last time starts over clean (its old error would read as this run's).
         foreach (var failed in children.Where(c => c.Status == "Failed"))
@@ -141,7 +180,8 @@ public sealed class BoardTaskService(
             failed.Error = null;
         }
 
-        var change = string.IsNullOrWhiteSpace(changeRequest) ? null : changeRequest.Trim();
+        var change = string.IsNullOrWhiteSpace(changeRequest) ? null
+            : AgentOs.Web.Services.Orchestration.OpenQuestion.WithContext(changeRequest.Trim(), children.Select(c => c.Error));
         // Delivery metrics: every change sent back to the Coding agent is one more fix round of this task.
         if (change is not null) { await sessions.IncrementFixRoundsForTenantAsync(tenantId, session.Id, ct).ConfigureAwait(false); }
         if (change is not null)
@@ -175,7 +215,22 @@ public sealed class BoardTaskService(
             ? RunAsync(tenantId, session, board, pat, children, cliProfile, change, stopLease)
             : RecordedAsync(tenantId, session, AgentOs.Modules.Pipeline.Agents.AgentRoles.IssueWork, () => RunAsync(tenantId, session, board, pat, children, cliProfile, change, stopLease)),
             CancellationToken.None);
-        return new TaskRun(TaskStart.Started, completion);
+        return new TaskRun(TaskStart.Started, completion) { Answered = answered };
+    }
+
+    // The answer stays with the question the task waits with until a run has used it: one that is cut short starts again with it.
+    // False when it doesn't wait with one.
+    private static async Task<bool> KeepAnswerAsync(ISessionRepository sessions, IReadOnlyList<SessionRepoEntity> changes, string answer, string tenantId, CancellationToken ct)
+    {
+        var kept = false;
+        foreach (var change in changes)
+        {
+            if (AgentOs.Web.Services.Orchestration.OpenQuestion.In(change.Error) is not { } asked) { continue; }
+            change.Error = (asked with { Answer = answer }).Text;
+            await sessions.UpdateRepoRunResultAsync(tenantId, change.Id, change.Status, change.BranchName, change.PrUrl, change.Error, ct).ConfigureAwait(false);
+            kept = true;
+        }
+        return kept;
     }
 
     /// <summary>
@@ -195,12 +250,12 @@ public sealed class BoardTaskService(
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionRepository>();
         var session = (await sessions.ListForTenantAsync(tenantId, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == sessionId);
         if (session is null) { return TaskStart.TaskNotFound; }
+        if (stops.IsRunning(tenantId, sessionId)) { return TaskStart.AlreadyRunning; }
         var board = await scope.ServiceProvider.GetRequiredService<IWorkspaceRepository>()
             .GetForTenantAsync(tenantId, session.WorkspaceId, ct).ConfigureAwait(false);
         if (board is null) { return TaskStart.BoardNotFound; }
         var changes = (await sessions.ListReposForTenantAsync(tenantId, session.Id, ct).ConfigureAwait(false))
-            .Where(r => r.Status is "Done" or "Reviewed" or "Accepted" or "Rejected" && !string.IsNullOrEmpty(r.PrUrl) && !string.IsNullOrEmpty(r.BranchName))
-            .ToList();
+            .Where(IsTestable).ToList();
         if (changes.Count == 0) { return TaskStart.NoCodeProject; }
         var pat = await scope.ServiceProvider.GetRequiredService<IAppConfigStore>()
             .GetForTenantAsync(tenantId, board.CredentialRef, ct).ConfigureAwait(false);
@@ -244,6 +299,7 @@ public sealed class BoardTaskService(
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionRepository>();
         var session = (await sessions.ListForTenantAsync(tenantId, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == sessionId);
         if (session is null) { return TaskStart.TaskNotFound; }
+        if (stops.IsRunning(tenantId, sessionId)) { return TaskStart.AlreadyRunning; }
         var board = await scope.ServiceProvider.GetRequiredService<IWorkspaceRepository>()
             .GetForTenantAsync(tenantId, session.WorkspaceId, ct).ConfigureAwait(false);
         if (board is null) { return TaskStart.BoardNotFound; }
@@ -339,6 +395,7 @@ public sealed class BoardTaskService(
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionRepository>();
         var session = (await sessions.ListForTenantAsync(tenantId, ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == sessionId);
         if (session is null || session.IssueNumber is not > 0) { return TaskStart.TaskNotFound; }
+        if (stops.IsRunning(tenantId, sessionId)) { return TaskStart.AlreadyRunning; }
         var board = await scope.ServiceProvider.GetRequiredService<IWorkspaceRepository>()
             .GetForTenantAsync(tenantId, session.WorkspaceId, ct).ConfigureAwait(false);
         if (board is null) { return TaskStart.BoardNotFound; }
@@ -852,7 +909,12 @@ public sealed class BoardTaskService(
                     // change goes back to where it stood (its checks / findings intact), so the same move is made later; a
                     // fresh start waits as cut short, and Autopilot picks it up again once the plan resets or the computer is back.
                     var before = children.FirstOrDefault(c => c.Id == outcome.SessionRepoId);
-                    if (change is not null && before is { PrUrl.Length: > 0, Status: "Done" or "Reviewed" or "ChangesRequested" or "Accepted" or "Rejected" or "Blocked" })
+                    if (before is not null && AgentOs.Web.Services.Orchestration.OpenQuestion.In(before.Error) is not null)
+                    {
+                        // It still waits with its question, and with the answer if it has one — also when its pull request was closed.
+                        await sessRepo.UpdateRepoRunResultAsync(tenantId, before.Id, "Blocked", before.BranchName, before.PrUrl, before.Error).ConfigureAwait(false);
+                    }
+                    else if (change is not null && before is { PrUrl.Length: > 0, Status: "Done" or "Reviewed" or "ChangesRequested" or "Accepted" or "Rejected" or "Blocked" })
                     {
                         await sessRepo.UpdateRepoRunResultAsync(tenantId, before.Id, before.Status, before.BranchName, before.PrUrl, before.Error).ConfigureAwait(false);
                     }
