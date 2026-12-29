@@ -208,7 +208,13 @@ public sealed class PooledChatLlmClient : ILlmClient, IDisposable
                     CacheReadTokens = usage.CacheRead,
                     CacheWriteTokens = usage.CacheWrite,
                     ReasoningTokens = usage.Reasoning,
-                };
+                    Stop = AnswerStop.Of(response),
+                }.Usable(request);
+            }
+            // The provider did its work and it is counted above: another key would give the same half answer.
+            catch (LlmIncompleteException)
+            {
+                throw;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

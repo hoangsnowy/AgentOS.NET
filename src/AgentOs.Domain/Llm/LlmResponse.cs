@@ -37,6 +37,11 @@ public sealed record LlmResponse(
     /// empty for a call on a single model. The totals above cover all of them.</summary>
     public System.Collections.Generic.IReadOnlyList<ModelUsage> Models { get; init; } = [];
 
+    /// <summary>Why the model stopped. The gateway returns anything but <see cref="LlmStop.Completed"/> only to a caller that asked
+    /// for it (<see cref="LlmRequest.AcceptIncomplete"/>); everyone else gets an <see cref="LlmIncompleteException"/>. A run on a
+    /// member's computer reports none.</summary>
+    public LlmStop Stop { get; init; }
+
     /// <summary>The files the paired runner sent back and the server stored (<see cref="LlmRequest.Uploads"/>), by path.</summary>
     public System.Collections.Generic.IReadOnlyList<AgentOs.Domain.Files.StoredFileInfo> Uploaded { get; init; } = [];
 

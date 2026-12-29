@@ -37,7 +37,7 @@ public static class LlmProbe
 
     /// <summary>The probe request for <paramref name="provider"/>.</summary>
     public static LlmRequest Request(string provider, string? azureDeployment) =>
-        new("You are a connectivity probe.", "Reply with the single word: OK", ModelFor(provider, azureDeployment), 0.0, 5);
+        new("You are a connectivity probe.", "Reply with the single word: OK", ModelFor(provider, azureDeployment), 0.0, 5) { AcceptIncomplete = true };
 
     /// <summary>The workspace's default Azure deployment: the live setting, else the bootstrap option.</summary>
     public static string AzureDeployment(AgentOs.Domain.Configuration.ISettings? settings, string? tenantId, LlmOptions options)

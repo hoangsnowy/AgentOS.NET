@@ -125,12 +125,19 @@ public abstract class LlmAgentBase
             AgentRole = role,
             Timeout = _profiles is null ? LlmRequest.AgentAnswerTimeout : await _profiles.AnswerTimeoutAsync(ct).ConfigureAwait(false),
         };
-        var response = await llm.SendAsync(request, ct).ConfigureAwait(false);
+        LlmResponse response;
+        try
+        {
+            response = await llm.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (LlmIncompleteException ex)
+        {
+            Record(ex.Response, ex.Message);   // no result, but paid for
+            throw;
+        }
 
         var parsed = Parse(response, validateDto);
-        var metric = RunMetricFactory.From(response, AgentName, parsed.IsSuccess, parsed.IsSuccess ? null : parsed.Error);
-        _collector.Add(metric);                        // shared live cost-dashboard working set (bounded, drop-oldest — lossy is fine)
-        MetricsContext.Current?.RunSink?.Add(metric);  // run-owned durable copy the orchestrator persists — never evicted
+        Record(response, parsed.IsSuccess ? null : parsed.Error);
         if (parsed.IsFailure)
         {
             throw new LlmException(parsed.Error!, AgentName);
@@ -139,6 +146,13 @@ public abstract class LlmAgentBase
         var metrics = MetricsMapper.From(response);
         logSuccess(metrics, parsed.Value);
         return map(parsed.Value, metrics);
+    }
+
+    private void Record(LlmResponse response, string? error)
+    {
+        var metric = RunMetricFactory.From(response, AgentName, error is null, error);
+        _collector.Add(metric);                        // shared live cost-dashboard working set (bounded, drop-oldest — lossy is fine)
+        MetricsContext.Current?.RunSink?.Add(metric);  // run-owned durable copy the orchestrator persists — never evicted
     }
 
     private Result<TDto> Parse<TDto>(LlmResponse response, Action<TDto> validateDto)

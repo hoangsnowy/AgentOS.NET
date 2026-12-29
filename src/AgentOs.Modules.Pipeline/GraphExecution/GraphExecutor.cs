@@ -706,8 +706,7 @@ public sealed class GraphExecutor : IGraphExecutor
             var opt = await OrchestratorProfileAsync(ct).ConfigureAwait(false);
             var request = new LlmRequest(sys, prompt, opt.Model, opt.Temperature, opt.MaxTokens);
             request.Validate();
-            var response = await _llmFactory.Create(opt.Provider).SendAsync(request, ct).ConfigureAwait(false);
-            RecordLlmSpend(s, node, response);
+            var response = await AskAsync(node, s, opt.Provider, request, ct).ConfigureAwait(false);
             var match = MatchRoute(response.Content, routes);
             if (match is not null)
             {
@@ -832,8 +831,7 @@ public sealed class GraphExecutor : IGraphExecutor
         var opt = await OrchestratorProfileAsync(ct).ConfigureAwait(false);
         var request = new LlmRequest(string.Empty, prompt, opt.Model, opt.Temperature, opt.MaxTokens);
         request.Validate();
-        var response = await _llmFactory.Create(opt.Provider).SendAsync(request, ct).ConfigureAwait(false);
-        RecordLlmSpend(s, node, response);
+        var response = await AskAsync(node, s, opt.Provider, request, ct).ConfigureAwait(false);
         WriteOut(node, s, response.Content);
         return $"{response.InputTokens}→{response.OutputTokens} tok · ${response.CostUsd.ToString("0.0000", CultureInfo.InvariantCulture)}";
     }
@@ -977,10 +975,26 @@ public sealed class GraphExecutor : IGraphExecutor
 
     // Record a raw-LLM / decision node's spend from its LlmResponse. These call the gateway directly (not
     // through a typed agent), so without this their tokens would never reach run_metrics.
-    private void RecordLlmSpend(GraphState s, PlanNode node, LlmResponse r)
+    // One call of a node that talks to a model itself. An answer that can't be used was still paid for.
+    private async Task<LlmResponse> AskAsync(PlanNode node, GraphState s, string provider, LlmRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var response = await _llmFactory.Create(provider).SendAsync(request, ct).ConfigureAwait(false);
+            RecordLlmSpend(s, node, response, error: null);
+            return response;
+        }
+        catch (LlmIncompleteException ex)
+        {
+            RecordLlmSpend(s, node, ex.Response, ex.Message);
+            throw;
+        }
+    }
+
+    private void RecordLlmSpend(GraphState s, PlanNode node, LlmResponse r, string? error)
         => s.Record(new RunMetric(
             s.RunId, "graph", 0, NodeLabel(node), r.Model, r.Provider,
-            r.InputTokens, r.OutputTokens, r.Latency.TotalMilliseconds, r.CostUsd, true, null, _clock.GetUtcNow(),
+            r.InputTokens, r.OutputTokens, r.Latency.TotalMilliseconds, r.CostUsd, error is null, error, _clock.GetUtcNow(),
             r.CacheReadTokens, r.CacheWriteTokens, r.ReasoningTokens) { Models = r.Models });
 
     // run_metrics.AgentName is capped at 64 chars; a node title can be longer, so clamp it.

@@ -29,6 +29,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Shouldly;
 using Xunit;
 
@@ -73,7 +74,8 @@ public sealed class GraphExecutorBudgetMeteringTests
                 new PlanEdge("e4", "qa", "end", ""),
             ]);
 
-    private static GraphExecutor BuildExecutor(IBudgetGuard guard, IPipelineRunRepository repo, Action<string?>? onReqAmbientTenant = null)
+    private static GraphExecutor BuildExecutor(IBudgetGuard guard, IPipelineRunRepository repo, Action<string?>? onReqAmbientTenant = null,
+        ILlmClientFactory? llms = null)
     {
         var m = new AgentMetrics("Claude", "claude-sonnet-4", 100, 50, 0.30m, TimeSpan.FromMilliseconds(50));
 
@@ -99,7 +101,7 @@ public sealed class GraphExecutorBudgetMeteringTests
 
         return new GraphExecutor(
             req, coding, testing, qa,
-            Substitute.For<ILlmClientFactory>(),
+            llms ?? Substitute.For<ILlmClientFactory>(),
             Substitute.For<IToolRegistry>(),
             Substitute.For<IToolGateway>(),
             Options.Create(new AgentsOptions()),
@@ -107,6 +109,34 @@ public sealed class GraphExecutorBudgetMeteringTests
             guard,
             repo,
             TimeProvider.System);
+    }
+
+    // A node's answer that broke off is no result, but it was paid for: leaving it out would let failing runs spend past the cap.
+    [Fact]
+    public async Task RunAsync_NodeWhoseAnswerBreaksOff_FailsWithTheReason_AndItsSpendCounts()
+    {
+        var options = NewOptions();
+        await using var db = new PipelineDbContext(options, new FixedTenant(CircuitBlankTenant));
+        var repo = new PipelineRunRepository(db, new FixedTenant(CircuitBlankTenant));
+        var config = new InMemoryAppConfigStore();
+        await config.SetForTenantAsync(RunTenant, BudgetGuard.CapKey, "1.00");
+        await config.SetForTenantAsync(RunTenant, BudgetGuard.EnforceKey, "true");
+        var guard = new BudgetGuard(config, repo, TimeProvider.System);
+        var llm = Substitute.For<ILlmClient>();
+        llm.SendAsync(Arg.Any<LlmRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(new LlmIncompleteException(
+            new LlmResponse("half", 1_000, 4_000, 1.10m, TimeSpan.FromSeconds(9), "claude-opus-5-6", "Claude") { Stop = LlmStop.OutputLimit }, 4_000));
+        var llms = Substitute.For<ILlmClientFactory>();
+        llms.Create(Arg.Any<string>()).Returns(llm);
+        var graph = new PlanGraph("g", "one", [new PlanNode("ask", "LLM", null, "ask", 0, true), new PlanNode("end", "End", null, "end", 0, false)],
+            [new PlanEdge("e1", "ask", "end", "")]);
+
+        var run = await BuildExecutor(guard, repo, llms: llms).RunAsync(graph, "story", nMax: 1, RunTenant, null, _ => Task.CompletedTask);
+
+        run.Completed.ShouldBeFalse();
+        run.FailureMessage!.ShouldContain("limit of 4,000 output tokens");
+        var status = await guard.EvaluateAsync(RunTenant);
+        status.SpentUsd.ShouldBe(1.10m);
+        status.State.ShouldBe(BudgetState.Exceeded);
     }
 
     [Fact]
