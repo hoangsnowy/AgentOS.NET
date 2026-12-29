@@ -54,6 +54,9 @@ Don't memorize values — reference these names. Full list in `app.css`; the fam
   do not introduce a second brand hue.
 - **State**: `--ok` `--warn` `--err` `--idle` (= `--state-success/-warning/-danger/-info`). Color
   = state only.
+- **Contrast (4.5:1, WCAG AA)**: the plain hues are for lines, dots and icons. **White text on a colour** sits on
+  `--accent-fill` (+ `-hover` / `-active`) or `--err-fill`; **colour as text** is `--accent-text`, `--ok-text`,
+  `--warn-text`, `--err-text`, also on the colour's own tint. White on `--accent` is 3.8:1 in light and 2.7:1 in dark.
 - **Radii**: `--r-1`(3) `--r-2`(5) `--r-3`(7) `--r-4`(9) `--r-5`(12). Small. Cards `--r-4`(9), pills 999.
 - **Spacing**: 4-base — `--space-1`(4) … `--space-8`(48), plus `--s-1..10`. No raw px gaps.
 - **Type**: `--font` (Inter), `--mono` (JetBrains Mono). Sizes `--fs-xs`(11) … `--fs-2xl`(28).

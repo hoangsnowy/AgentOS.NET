@@ -45,6 +45,9 @@
     --accent-active: #1f66c4;
     --accent-soft: #dbe8fb;
     --accent-text: var(--accent-active);   /* accent used AS TEXT — ≥4.5:1 on light (not --accent) */
+    --accent-fill: #2b72d0;                /* accent UNDER WHITE TEXT (buttons, active pills), both themes — ≥4.5:1 */
+    --accent-fill-hover: #2567bf;
+    --accent-fill-active: #1f5cac;
 
     /* ----- State ----- */
     --ok: #2e9f63;
@@ -53,6 +56,8 @@
     --idle: #cbd5e1;
     --ok-text: #1f7a48;               /* ok/warn used AS TEXT on light (chips/badges/grades) */
     --warn-text: #9a6700;
+    --err-text: #b8141c;              /* err AS TEXT, also on its own tint */
+    --err-fill: #e01b24;              /* err UNDER WHITE TEXT (Btn Danger) */
     --state-success: var(--ok);
     --state-warning: var(--warn);
     --state-danger: var(--err);
@@ -179,6 +184,8 @@
     --idle: #4e555c;
     --ok-text: #57d08a;
     --warn-text: #f5c211;
+    --err-text: #ff8f7a;
+    --err-fill: #c8202c;
 
     --focus-ring: 0 0 0 2px rgba(98,160,234,.70);
 
@@ -345,12 +352,12 @@ button.run {
     width: 100%; padding: 7px 14px;
     border: 1px solid var(--accent-active);
     border-radius: var(--r-3); cursor: pointer;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff; font-weight: 600; font-size: 13px;
     box-shadow: var(--shadow-inset), var(--shadow-1);
 }
-button.run:hover:not(:disabled) { background: var(--accent-hover); }
-button.run:active:not(:disabled) { background: var(--accent-active); }
+button.run:hover:not(:disabled) { background: var(--accent-fill-hover); }
+button.run:active:not(:disabled) { background: var(--accent-fill-active); }
 button.run:disabled { opacity: .55; cursor: not-allowed; }
 button.ghost {
     width: 100%; padding: 6px; margin-top: 8px;
@@ -387,7 +394,7 @@ button.ghost:hover { background: linear-gradient(180deg, var(--bg-3), var(--bg-s
 .badge { display: inline-block; padding: 1px 7px; border-radius: 3px; font-size: 10.5px; font-weight: 600; border: 1px solid transparent; }
 .badge.ok { background: rgba(63,185,80,.16); color: var(--ok-text); }
 .badge.warn { background: rgba(210,153,34,.16); color: var(--warn-text); }
-.badge.err { background: rgba(248,81,73,.16); color: var(--err); }
+.badge.err { background: rgba(248,81,73,.16); color: var(--err-text); }
 .badge.info { background: rgba(78,161,255,.16); color: var(--accent-text); }
 
 /* QA loop rounds */
@@ -436,7 +443,7 @@ button.ghost:hover { background: linear-gradient(180deg, var(--bg-3), var(--bg-s
     color: var(--txt-dim); font: inherit; font-size: var(--fs-xs); font-weight: 600; padding: 4px 10px; cursor: pointer; }
 .seg-btn:first-child { border-left: 0; }
 .seg-btn:hover { background: var(--bg-3); color: var(--txt); }
-.seg-btn.on { background: var(--accent); color: var(--txt-on-accent); }
+.seg-btn.on { background: var(--accent-fill); color: var(--txt-on-accent); }
 .ins-empty-cta { margin-top: var(--space-3); }
 .ins-note { font-size: var(--fs-xs); margin: var(--space-2) 0 0; }
 /* A table with more columns than a phone has room for scrolls inside its panel (keyboard too: it is focusable). */
@@ -632,9 +639,9 @@ select {
 .shell-brand .brand-mark {
     width: 26px; height: 26px;
     display: grid; place-items: center;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
-    border: 1px solid var(--accent-active);
+    border: 1px solid var(--accent-fill-active);
     border-radius: 4px;
     font-size: 13px;
     font-weight: 600;
@@ -678,7 +685,7 @@ select {
     transition: background var(--duration-fast) var(--ease-standard),
                 color var(--duration-fast) var(--ease-standard);
 }
-.dialog-close:hover { background: var(--err); color: #fff; }
+.dialog-close:hover { background: var(--err-fill); color: #fff; }
 .dialog-close:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .drag-overlay { position: fixed; inset: 0; z-index: 9999; cursor: move; background: transparent; }
 
@@ -740,7 +747,7 @@ select {
 .chip-ic { font-size: 11px; line-height: 1; }
 .chip-ok    { background: rgba(22,163,74,.10); color: var(--ok-text); border-color: rgba(22,163,74,.40); }
 .chip-warn  { background: rgba(217,119,6,.10); color: var(--warn-text); border-color: rgba(217,119,6,.40); }
-.chip-err   { background: rgba(220,38,38,.10); color: var(--err); border-color: rgba(220,38,38,.40); }
+.chip-err   { background: rgba(220,38,38,.10); color: var(--err-text); border-color: rgba(220,38,38,.40); }
 .chip-info  { background: rgba(37,99,235,.10); color: var(--accent-text); border-color: rgba(37,99,235,.40); }
 .chip-brand { background: rgba(53,132,228,.10); color: var(--accent-text); border-color: rgba(53,132,228,.40); }
 
@@ -837,7 +844,7 @@ select {
     background: rgba(220,38,38,.08);
     border: 1px solid rgba(220,38,38,.35);
     border-radius: var(--r-3);
-    color: var(--err);
+    color: var(--err-text);
     font-size: var(--fs-sm);
     line-height: 1.45;
 }
@@ -1029,10 +1036,10 @@ select {
 .reconnect-actions { margin-top: var(--space-2); display: flex; gap: var(--space-2); }
 .reconnect-btn {
     padding: 7px 16px; font-family: inherit; font-size: var(--fs-sm); font-weight: var(--fw-medium);
-    color: var(--txt-on-accent); background: var(--accent);
+    color: var(--txt-on-accent); background: var(--accent-fill);
     border: 0; border-radius: var(--radius-md); cursor: pointer;
 }
-.reconnect-btn:hover { background: var(--accent-hover); }
+.reconnect-btn:hover { background: var(--accent-fill-hover); }
 /* State-driven visibility — Blazor sets the modal class; show only the matching block. */
 .reconnect-when-show, .reconnect-when-failed, .reconnect-when-rejected { display: none; }
 .components-reconnect-show .reconnect-when-show { display: block; }
@@ -1063,8 +1070,9 @@ select {
     width: 340px;
     max-width: 360px;
     /* Frosted GDM glass — light-translucent, same tint as the Keycloak login (one design, both
-       surfaces). Sits on the already-blurred .login-overlay → double-blur depth. */
-    background: rgba(255,255,255,.55);
+       surfaces). Sits on the already-blurred .login-overlay → double-blur depth. .78, not less: the small
+       hints and links on it need 4.5:1 over the bluest part of the wallpaper. */
+    background: rgba(255,255,255,.78);
     backdrop-filter: blur(30px) saturate(150%) brightness(1.04);
     -webkit-backdrop-filter: blur(30px) saturate(150%) brightness(1.04);
     border: 1px solid rgba(255,255,255,.45);
@@ -1079,6 +1087,7 @@ select {
     border-color: rgba(255,255,255,.16);
     box-shadow: 0 24px 60px -12px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.10);
 }
+.login-card .field-hint { color: var(--txt-dim); }   /* the faintest text level is too faint on glass */
 /* Signup fields sit on the frosted login glass — make them translucent (not opaque boxes). */
 .login-card .field input, .login-card .field textarea, .login-card .field select {
     background: rgba(255,255,255,.78);
@@ -1350,7 +1359,7 @@ select {
     display: grid; place-items: center;
     width: 34px; height: 34px; flex: none;
     border-radius: 50%;
-    background: var(--accent); color: var(--txt-on-accent);
+    background: var(--accent-fill); color: var(--txt-on-accent);
     font-size: var(--fs-md); font-weight: var(--fw-semibold);
 }
 .ko-user-text { display: flex; flex-direction: column; min-width: 0; }
@@ -1366,7 +1375,7 @@ select {
 }
 .ko-fbtn:hover { background: var(--bg-sunk); color: var(--text-primary); }
 .ko-fbtn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.ko-fbtn-danger:hover { background: rgba(220,38,38,.12); color: var(--err); }
+.ko-fbtn-danger:hover { background: rgba(220,38,38,.12); color: var(--err-text); }
 
 /* ===== Activities overview — GNOME full-screen (over the blurred wallpaper scrim) ===== */
 .kickoff.ko-overview {
@@ -1484,7 +1493,7 @@ select {
     display: grid; place-items: center;
     border-radius: 50%;
     color: #fff;
-    background: var(--accent);
+    background: var(--accent-fill);
     font-size: 12px;
     font-weight: 600;
     flex: none;
@@ -1593,7 +1602,7 @@ select {
 }
 .appwin-btn:hover { background: color-mix(in srgb, var(--text-primary) 18%, transparent); color: var(--text-primary); }
 .appwin-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.appwin-btn-close:hover { background: var(--err); color: #fff; }
+.appwin-btn-close:hover { background: var(--err-fill); color: #fff; }
 .appwin-body {
     flex: 1; min-height: 0;
     overflow: auto;
@@ -1675,7 +1684,7 @@ select {
 .topbar .tb-avatar {
     width: 20px; height: 20px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
     display: grid; place-items: center;
     font-size: 10px; font-weight: 600;
@@ -1876,7 +1885,7 @@ select {
 }
 .badgepill.badge-ok    { background: rgba(22,163,74,.12); color: var(--ok-text); border-color: rgba(22,163,74,.40); }
 .badgepill.badge-warn  { background: rgba(217,119,6,.12); color: var(--warn-text); border-color: rgba(217,119,6,.40); }
-.badgepill.badge-err   { background: rgba(220,38,38,.12); color: var(--err); border-color: rgba(220,38,38,.40); }
+.badgepill.badge-err   { background: rgba(220,38,38,.12); color: var(--err-text); border-color: rgba(220,38,38,.40); }
 .badgepill.badge-info  { background: rgba(37,99,235,.12); color: var(--accent-text); border-color: rgba(37,99,235,.40); }
 .badgepill.badge-brand { background: rgba(53,132,228,.12); color: var(--accent-text); border-color: rgba(53,132,228,.40); }
 
@@ -1952,7 +1961,7 @@ select {
 }
 .dd-item:hover { background: var(--accent-soft); color: var(--accent-text); }
 .dd-item.dd-danger { color: var(--err); }
-.dd-item.dd-danger:hover { background: rgba(220,38,38,.10); color: var(--err); }
+.dd-item.dd-danger:hover { background: rgba(220,38,38,.10); color: var(--err-text); }
 .dd-ic { width: 18px; text-align: center; font-size: 13px; }
 .dd-sep { height: 1px; background: var(--border-subtle); margin: 4px 6px; }
 
@@ -1963,7 +1972,7 @@ select {
 .dd-user-avatar {
     width: 36px; height: 36px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
     display: grid; place-items: center;
     font-size: 16px; font-weight: 600;
@@ -2188,7 +2197,7 @@ input[type=range] { accent-color: var(--accent); }
 .about-status.is-healthy .about-status-ic { background: var(--ok); }
 .about-status.is-degraded .about-status-ic { background: var(--warn); }
 .about-status.is-down .about-status-ic { background: var(--err); }
-.about-status-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; font-size: 12px; color: var(--txt-dim); }
+.about-status-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; font-size: 12px; color: var(--txt-soft); }
 .about-overall { font-size: 14px; color: var(--txt); }
 .about-status-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
@@ -2206,7 +2215,7 @@ input[type=range] { accent-color: var(--accent); }
 .topo-node.is-degraded rect { fill: color-mix(in srgb, var(--warn) 8%, var(--bg-2)); stroke: var(--warn); }
 .topo-node.is-down rect { fill: color-mix(in srgb, var(--err) 8%, var(--bg-2)); stroke: var(--err); }
 .topo-node.is-off rect { fill: transparent; stroke-dasharray: 3 3; }
-.topo-node.is-off text { opacity: .6; }
+.topo-node.is-off text { opacity: .8; }
 .topo-dot { fill: var(--txt-dim); }
 .topo-node.is-healthy .topo-dot { fill: var(--ok); }
 .topo-node.is-degraded .topo-dot { fill: var(--warn); }
@@ -2233,7 +2242,7 @@ input[type=range] { accent-color: var(--accent); }
 .about-state { display: inline-flex; align-items: center; gap: 5px; min-width: 6.5rem; font-weight: 600; color: var(--txt-dim); }
 .about-row.is-healthy .about-state { color: var(--ok-text); }
 .about-row.is-degraded .about-state { color: var(--warn-text); }
-.about-row.is-down .about-state { color: var(--err); }
+.about-row.is-down .about-state { color: var(--err-text); }
 .about-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--txt-dim); }
 .about-row.is-healthy .about-dot { background: var(--ok); }
 .about-row.is-degraded .about-dot { background: var(--warn); }
@@ -2262,7 +2271,7 @@ input[type=range] { accent-color: var(--accent); }
 /* Data (Settings → Data) — export + platform tenant purge. Tokens only. */
 .data-hint { margin: 0 0 var(--space-3); font-size: 12px; }
 .data-purge-row td { background: color-mix(in srgb, var(--err) 6%, var(--bg-2)); }
-.data-warn { display: flex; align-items: center; gap: 6px; margin: 0 0 var(--space-2); color: var(--err); font-size: 12px; }
+.data-warn { display: flex; align-items: center; gap: 6px; margin: 0 0 var(--space-2); color: var(--err-text); font-size: 12px; }
 .data-purge-confirm { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 .data-purge-confirm .prefs-input { width: 16rem; }
 .data-report { margin-top: var(--space-2); font-size: 12px; }
@@ -2292,9 +2301,9 @@ input[type=range] { accent-color: var(--accent); }
 .audit-filters { display: flex; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-3); }
 .audit-filter { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2); color: var(--txt-soft); font-size: 12px; cursor: pointer; }
 .audit-filter:hover { background: var(--bg-3); }
-.audit-filter.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.audit-filter.active { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--txt-on-accent); }
 .audit-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.audit-count { font-family: var(--mono); font-size: 11px; opacity: .8; }
+.audit-count { font-family: var(--mono); font-size: 11px; }
 .audit-table td { vertical-align: top; }
 .audit-when { white-space: nowrap; font-family: var(--mono); font-size: 11.5px; color: var(--txt-soft); }
 .audit-detail { overflow-wrap: anywhere; font-size: 12px; }
@@ -2377,12 +2386,12 @@ input[type=range] { accent-color: var(--accent); }
 .app-tb-btn:active:not(:disabled) { background: var(--bg-sunk); box-shadow: inset 0 1px 2px rgba(15,23,42,.10); }
 .app-tb-btn:disabled { opacity: .55; cursor: not-allowed; }
 .app-tb-btn.primary {
-    background: var(--accent);
-    border-color: var(--accent-active); color: #fff;
+    background: var(--accent-fill);
+    border-color: var(--accent-fill-active); color: #fff;
     font-weight: 600;
 }
-.app-tb-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
-.app-tb-btn.primary:active:not(:disabled) { background: var(--accent-active); }
+.app-tb-btn.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.app-tb-btn.primary:active:not(:disabled) { background: var(--accent-fill-active); }
 .app-tb-ic { font-size: 12px; line-height: 1; }
 .app-tb-sep { width: 1px; height: 18px; background: var(--line-strong); margin: 0 4px; }
 .app-tb-lbl { font-size: 11.5px; color: var(--txt-dim); margin: 0 2px; }
@@ -2420,7 +2429,7 @@ input[type=range] { accent-color: var(--accent); }
 .asb-idle { color: var(--txt-dim); }
 .asb-done { color: var(--ok-text); font-weight: 600; }
 .asb-warn { color: var(--warn-text); font-weight: 600; }
-.asb-err  { color: var(--err); font-weight: 600; }
+.asb-err  { color: var(--err-text); font-weight: 600; }
 .asb-live { color: var(--accent-text); font-weight: 600; }
 .asb-dot {
     width: 7px; height: 7px; border-radius: 50%;
@@ -2493,17 +2502,17 @@ input[type=range] { accent-color: var(--accent); }
 .btn.btn-sm { height: 24px; padding: 2px 10px; font-size: var(--fs-xs); }
 .btn.btn-lg { height: 40px; padding: 8px var(--space-4); font-size: var(--fs-md); }
 .btn-primary {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--txt-on-accent);
     font-weight: var(--fw-semibold);
 }
 .btn-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
+    background: var(--accent-fill-hover);
+    border-color: var(--accent-fill-hover);
 }
 .btn-primary:active:not(:disabled) {
-    background: var(--accent-active);
+    background: var(--accent-fill-active);
     border-color: var(--accent-active);
 }
 .btn-ghost {
@@ -2515,8 +2524,8 @@ input[type=range] { accent-color: var(--accent); }
 .btn-ghost:hover:not(:disabled) { background: var(--bg-3); color: var(--text-primary); border-color: transparent; }
 .btn-danger {
     color: var(--txt-on-accent);
-    background: var(--err);
-    border-color: var(--err);
+    background: var(--err-fill);
+    border-color: var(--err-fill);
 }
 .btn-danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
 .btn-danger:active:not(:disabled) { background: #991b1b; }
@@ -2601,7 +2610,7 @@ button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-of
 .grade.b, .grade.B { background: rgba(22,163,74,.08); color: var(--ok-text); border-color: rgba(22,163,74,.20); }
 .grade.c, .grade.C { background: rgba(217,119,6,.10); color: var(--warn-text); border-color: rgba(217,119,6,.30); }
 .grade.d, .grade.D { background: rgba(217,119,6,.08); color: var(--warn-text); border-color: rgba(217,119,6,.20); }
-.grade.f, .grade.F { background: rgba(220,38,38,.10); color: var(--err); border-color: rgba(220,38,38,.30); }
+.grade.f, .grade.F { background: rgba(220,38,38,.10); color: var(--err-text); border-color: rgba(220,38,38,.30); }
 
 /* =================================================================
    Components catalog page (/_/components) — visual QA grid
@@ -2685,7 +2694,7 @@ button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-of
 .board-session-repo { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); font-size: var(--fs-sm); margin: 2px 0; }
 /* A status is one pill, never a blob of three lines. */
 .data-table .badgepill { white-space: nowrap; }
-.board-session-repo-err { color: var(--err); font-weight: 600; cursor: help; }
+.board-session-repo-err { color: var(--err-text); font-weight: 600; cursor: help; }
 
 /* Live run activity feed (M6) — a session's streamed progress, under its row. */
 .board-activity-tr td { padding-top: 0; }
@@ -2731,7 +2740,7 @@ button.syn-live-tag:focus-visible { outline: 2px solid var(--accent); outline-of
 .task-step { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--txt-faint); background: var(--bg-2); }
 .task-step.is-done { color: var(--txt-dim); }
 .task-step.is-done::before { content: "✓ "; }
-.task-step.is-now { color: var(--txt-on-accent); background: var(--accent); border-color: transparent; font-weight: 600; }
+.task-step.is-now { color: var(--txt-on-accent); background: var(--accent-fill); border-color: transparent; font-weight: 600; }
 /* Board › Knowledge — the knowledge graph picture (KnowledgeLayout) and its legend. Static: nothing animates. */
 .knowledge-graph { display: block; width: 100%; max-width: 640px; height: auto; margin: var(--space-2) auto; }
 .kg-edge { stroke: var(--line-strong); stroke-width: 1; }
