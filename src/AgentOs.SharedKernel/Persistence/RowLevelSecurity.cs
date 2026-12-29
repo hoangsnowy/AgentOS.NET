@@ -112,14 +112,12 @@ public static partial class RowLevelSecurity
         ("workspaces", "workspace_members"),
         ("memory", "nodes"), ("memory", "edges"),
         ("config", "app_config"),
-        ("tenants", "audit_events"), ("tenants", "invitations"),
+        ("tenants", "audit_events"), ("tenants", "invitations"), ("tenants", "api_tokens"),
     ];
 
-    /// <summary>Tables with a <c>"TenantId"</c> column that are deliberately NOT under RLS, with the reason.</summary>
-    public static IReadOnlyDictionary<string, string> ExemptTables { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["tenants.api_tokens"] = "Looked up by its prefix while authenticating, before any tenant is known; EF filter + explicit tenant predicates, and only the SHA-256 of a token is stored.",
-    }.ToFrozenDictionary(StringComparer.Ordinal);
+    /// <summary>Tables with a <c>"TenantId"</c> column that are deliberately NOT under RLS, with the reason. None: a lookup that
+    /// runs before a tenant is known goes through <see cref="PlatformScope"/> (the API token's prefix, the runner handshake).</summary>
+    public static IReadOnlyDictionary<string, string> ExemptTables { get; } = FrozenDictionary<string, string>.Empty;
 
     /// <summary>Tables the app role may only read and append to (GAP-11b): <c>REVOKE UPDATE, DELETE, TRUNCATE</c>.</summary>
     public static IReadOnlyList<(string Schema, string Table)> AppendOnlyTables { get; } = [("tenants", "audit_events")];

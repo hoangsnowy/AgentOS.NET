@@ -1,6 +1,6 @@
 // GAP-11 / 11b in the desktop, on the standalone Web (invitations live in the process; no audit store):
 //   • Settings › Users: an admin creates an invitation — the link is shown with the address it works for, and the
-//     invitation is listed as pending; its link opens the join form with that address fixed (not editable);
+//     invitation is listed as pending; its link opens the join form, which asks for that address and doesn't tell it;
 //   • revoked from the list (confirmed in a dialog) it shows "revoked", and its link says it was withdrawn;
 //   • Settings › Activity log: "Verify chain" answers in words (standalone records nothing, so nothing to verify).
 // Using an invitation once (and the refused second use) needs the tenant registry — covered by the unit and
@@ -37,12 +37,13 @@ public sealed class InvitationsTests : IClassFixture<AgentOsPageFixture>
         var row = win.Locator("tr", new() { HasTextString = email });
         await Assertions.Expect(row.Locator(".badgepill")).ToHaveTextAsync("pending");
 
-        // The link opens the join form for exactly that address.
+        // The link opens the join form. It works for exactly that address, and doesn't say which one it is (#337).
         var visitor = await _fx.Context.NewPageAsync();
         await visitor.GotoAsync(url);
-        var address = visitor.Locator("input[type=email]");
-        await Assertions.Expect(address).ToHaveValueAsync(email);
-        await Assertions.Expect(address).ToHaveAttributeAsync("readonly", string.Empty);
+        var address = visitor.GetByLabel("Email");
+        await Assertions.Expect(address).ToHaveValueAsync(string.Empty);
+        await Assertions.Expect(address).ToBeEditableAsync();
+        Assert.DoesNotContain(email, await visitor.ContentAsync(), StringComparison.OrdinalIgnoreCase);
 
         // Revoked from the list → the same link says it was withdrawn.
         await row.GetByRole(AriaRole.Button, new() { Name = "Revoke" }).ClickAsync();

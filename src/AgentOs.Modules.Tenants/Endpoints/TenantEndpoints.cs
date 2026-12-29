@@ -144,6 +144,7 @@ internal static class TenantEndpoints
             catch (KeycloakUserLeftBehindException ex) { return IdentityFailed(ex); }
             catch (System.Net.Http.HttpRequestException ex) { return IdentityFailed(ex); }
             catch (TimeoutException ex) { return IdentityFailed(ex); }
+            catch (Polly.ExecutionRejectedException ex) { return IdentityFailed(ex); }   // its timeout, or an open circuit
             // HttpClient reports its own timeout as a cancellation; a caller that went away is not a failure to report.
             catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { return IdentityFailed(ex); }
             catch (InvalidOperationException ex)
@@ -278,8 +279,8 @@ internal static class TenantEndpoints
         .WithTags("Tenants")
         .RequirePermission(Permission.ManageMembers);
 
-        // Public preview: read an invitation link (no side effects). Lets the signup page show the tenant, role and the
-        // (bound) email — or why the link can't be used (status accepted / revoked / expired).
+        // Public preview: read an invitation link (no side effects). Lets the signup page show the tenant and role — or why
+        // the link can't be used (status accepted / revoked / expired). Never the invited address: the caller is anonymous.
         app.MapGet("/tenants/invitations/preview", async (
             string token,
             ITenantSignupService signup,

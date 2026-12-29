@@ -57,7 +57,8 @@ working). **Stage 2 (2026-11-03)** closes that escape. The mechanism, as it stan
      (`EfRunnerDirectory.FindStatusesAsync`), `platform-settings` (the desktop's `SettingsFields` around a
      platform-scope write, after re-checking the signed-in principal's `platform-admin` role — `SettingsService`
      never enters the scope itself and refuses a platform write outside one), `audit-platform` (the `_platform`
-     audit chain);
+     audit chain), `api-token-lookup` (`ApiTokenService.ValidateAsync` — the prefix only; the token is verified against
+     the returned hash afterwards, in the token's own tenant);
    - `RowLevelSecurity.TenantScope(tenant)` — binds the flow to a tenant it learned from a trusted source other than
      the caller: a signed invitation token (sign-up is anonymous), a verified runner row (the rest of the hub
      handshake), an audit entry's own tenant (the audit writer), a tenant export / purge;
@@ -67,17 +68,17 @@ working). **Stage 2 (2026-11-03)** closes that escape. The mechanism, as it stan
      bound to tenant A that names tenant B still sees nothing of B;
    - otherwise the ambient identity (runs, Board sessions, the scheduler's run; every Blazor circuit event through
      `CircuitIdentityHandler`), else the authenticated HTTP request's `tenant` claim, else **none — nothing**.
-4. **Tables** — `RowLevelSecurity.Tables` is the single list (21):
+4. **Tables** — `RowLevelSecurity.Tables` is the single list (22):
    - `pipeline.pipeline_runs`, `run_metrics`, `orchestrations`, `scheduled_runs`;
    - `sessions.sessions`, `session_repos`, `runners`, `ticket_files`, `design_reviews`, `approvals` (E1.5);
    - `tools.tool_invocations`;
    - `workspaces.workspaces`, `workspace_repos`, `autopilot_events`, `ticket_flows`, `workspace_members` (E1.2 per-board roles);
    - `memory.nodes`, `memory.edges`;
-   - `config.app_config` (stage 2), `tenants.audit_events` (stage 2), `tenants.invitations` (stage 2, GAP-11).
+   - `config.app_config` (stage 2), `tenants.audit_events` (stage 2), `tenants.invitations` (stage 2, GAP-11), `tenants.api_tokens` (#337).
 
    `RowLevelSecurity.ExemptTables` lists the tables with a `TenantId` column deliberately outside RLS, with the
-   reason: `tenants.api_tokens` (looked up by prefix while authenticating, before any tenant is known; EF filter +
-   explicit predicates, only the SHA-256 of a token is stored). A real-Postgres test fails on a tenant table that is
+   reason. It is empty: `api_tokens` was exempt until #337, because a token is looked up by its prefix before any
+   tenant is known; that one lookup now runs in a platform scope. A real-Postgres test fails on a tenant table that is
    in neither list. `RowLevelSecurityDocsTests` reads this list back and fails when it and the code diverge.
 5. **Before the bootstrap ran** (boot: migrations, module seeds) **and when RLS is off**, connections keep the login
    user and set `app.platform = 'on'`, so policies an earlier boot left behind never hide rows from a process that

@@ -80,9 +80,9 @@ else
         }
         else
         {
-            @* The invitation is bound to this address (GAP-11): shown, not editable. *@
-            <Field Label="Email" Hint="This invitation works only for this address. Confirm it from your inbox before signing in.">
-                <input type="email" value="@_invitePreview.Email" readonly aria-readonly="true" autocomplete="email" />
+            @* The invitation is bound to one address (GAP-11). Typed, not shown: whoever holds the link would learn it (#337). *@
+            <Field Label="Email" Hint="The address this invitation was sent to; it works for no other. Confirm it from your inbox before signing in.">
+                <input type="email" @bind="_email" autocomplete="email" required aria-required="true" />
             </Field>
         }
         <Field Label="Password" Hint="at least 12 chars · upper + lower + digit + symbol">
@@ -136,10 +136,6 @@ else
                 _inviteProblem = _invitePreview is null
                     ? InvitationRules.Describe(InvitationAcceptance.NotFound)
                     : _invitePreview.CanAccept ? null : InvitationRules.Describe(InvitationRules.ForStatus(_invitePreview.Status));
-            }
-            if (_invitePreview is { CanAccept: true } invite)
-            {
-                _email = invite.Email;
             }
             return;
         }

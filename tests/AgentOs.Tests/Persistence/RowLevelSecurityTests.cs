@@ -52,10 +52,11 @@ public sealed class RowLevelSecurityTests
     [Fact]
     public void Tables_StageTwo_IncludeAppConfigAuditEventsAndInvitations()
     {
-        RowLevelSecurity.Tables.Count.ShouldBe(21);
+        RowLevelSecurity.Tables.Count.ShouldBe(22);
         RowLevelSecurity.Tables.ShouldContain(("config", "app_config"));
         RowLevelSecurity.Tables.ShouldContain(("tenants", "audit_events"));
         RowLevelSecurity.Tables.ShouldContain(("tenants", "invitations"));
+        RowLevelSecurity.Tables.ShouldContain(("tenants", "api_tokens"));             // #337: was the one exemption
         RowLevelSecurity.Tables.ShouldContain(("pipeline", "scheduled_runs"));
         RowLevelSecurity.Tables.ShouldContain(("sessions", "ticket_files"));
         RowLevelSecurity.Tables.ShouldContain(("sessions", "design_reviews"));
@@ -64,8 +65,7 @@ public sealed class RowLevelSecurityTests
         RowLevelSecurity.Tables.ShouldContain(("memory", "nodes"));
         RowLevelSecurity.Tables.ShouldContain(("workspaces", "workspace_members"));   // E1.2 per-board roles
         RowLevelSecurity.Tables.Distinct().Count().ShouldBe(RowLevelSecurity.Tables.Count);
-        RowLevelSecurity.ExemptTables.Keys.ShouldBe(["tenants.api_tokens"]);
-        RowLevelSecurity.ExemptTables.Keys.ShouldNotContain(k => RowLevelSecurity.Tables.Any(t => $"{t.Schema}.{t.Table}" == k));
+        RowLevelSecurity.ExemptTables.ShouldBeEmpty();
     }
 
     // Platform settings are read by every tenant (they are the defaults behind each tenant's own), never written by one.

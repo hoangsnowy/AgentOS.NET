@@ -3,8 +3,10 @@
 // write, so two people racing for one link can't both get in, and a revoke can't be overwritten by an accept:
 //   • TryClaim: pending → consumed (… WHERE not accepted AND not revoked AND not expired) — the accept's first step;
 //   • Release: undo a claim whose account creation failed (only while no account is bound to it);
-//   • Complete: bind the created account to the consumed invitation;
-//   • TryRevoke: pending/expired → revoked (… WHERE not accepted AND not revoked).
+//   • Complete: bind the created account to the consumed invitation (… WHERE not revoked);
+//   • TryRevoke: pending/expired → revoked, and also while an accept is still creating the account (#337): whichever of
+//     Complete and TryRevoke comes first wins. After a revoke, Complete reports false and the accept takes its account
+//     back; a Release can no longer reopen the link.
 
 using System;
 using System.Collections.Concurrent;
@@ -52,13 +54,15 @@ internal interface IInvitationStore
     /// <summary>Consume a pending invitation. False when it was already used, revoked or expired — or another accept won.</summary>
     Task<bool> TryClaimAsync(string tenantId, Guid id, DateTimeOffset now, CancellationToken ct = default);
 
-    /// <summary>Bind the account the accept created to the consumed invitation.</summary>
-    Task CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default);
+    /// <summary>Bind the account the accept created to the consumed invitation. False when an administrator revoked it in the
+    /// meantime: the account must not stay.</summary>
+    Task<bool> CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default);
 
     /// <summary>Undo a claim whose accept failed before an account existed, so the invitee can try again.</summary>
     Task ReleaseAsync(string tenantId, Guid id, CancellationToken ct = default);
 
-    /// <summary>Withdraw an invitation that was not used yet. False when it was used or already revoked (or doesn't exist).</summary>
+    /// <summary>Withdraw an invitation that has made no account yet, also while an accept is running
+    /// (<see cref="InvitationRules.AcceptInProgress"/>). False when it was used or already revoked (or doesn't exist).</summary>
     Task<bool> TryRevokeAsync(string tenantId, Guid id, DateTimeOffset now, string? revokedBy, CancellationToken ct = default);
 }
 
@@ -112,11 +116,11 @@ internal sealed class EfInvitationStore(TenantsDbContext db) : IInvitationStore
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.AcceptedAtUtc, now), ct)
             .ConfigureAwait(false) == 1;
 
-    public async Task CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default)
+    public async Task<bool> CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default)
         => await db.Invitations
-            .Where(i => i.Id == id && i.TenantId == tenantId && i.AcceptedAtUtc != null)
+            .Where(i => i.Id == id && i.TenantId == tenantId && i.AcceptedAtUtc != null && i.RevokedAtUtc == null)
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.AcceptedUserId, userId), ct)
-            .ConfigureAwait(false);
+            .ConfigureAwait(false) == 1;
 
     public async Task ReleaseAsync(string tenantId, Guid id, CancellationToken ct = default)
     {
@@ -128,10 +132,14 @@ internal sealed class EfInvitationStore(TenantsDbContext db) : IInvitationStore
     }
 
     public async Task<bool> TryRevokeAsync(string tenantId, Guid id, DateTimeOffset now, string? revokedBy, CancellationToken ct = default)
-        => await db.Invitations
-            .Where(i => i.Id == id && i.TenantId == tenantId && i.AcceptedAtUtc == null && i.RevokedAtUtc == null)
+    {
+        var inProgressSince = now - InvitationRules.AcceptInProgress;
+        return await db.Invitations
+            .Where(i => i.Id == id && i.TenantId == tenantId && i.RevokedAtUtc == null && i.AcceptedUserId == null
+                && (i.AcceptedAtUtc == null || i.AcceptedAtUtc > inProgressSince))
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.RevokedAtUtc, now).SetProperty(i => i.RevokedBy, revokedBy), ct)
             .ConfigureAwait(false) == 1;
+    }
 
     private static readonly System.Linq.Expressions.Expression<Func<InvitationEntity, InvitationRecord>> ToRecord = i =>
         new InvitationRecord(i.Id, i.TenantId, i.Email, i.EmailNormalized, i.Role, i.CreatedBy, i.CreatedAtUtc, i.ExpiresAtUtc,
@@ -163,11 +171,10 @@ internal sealed class InMemoryInvitationStore : IInvitationStore
             r => r.StatusAt(now) == InvitationStatus.Pending,
             r => r with { AcceptedAtUtc = now }));
 
-    public Task CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default)
-    {
-        _ = Update(tenantId, id, r => r.AcceptedAtUtc is not null, r => r with { AcceptedUserId = userId });
-        return Task.CompletedTask;
-    }
+    public Task<bool> CompleteAsync(string tenantId, Guid id, string userId, CancellationToken ct = default)
+        => Task.FromResult(Update(tenantId, id,
+            r => r.AcceptedAtUtc is not null && r.RevokedAtUtc is null,
+            r => r with { AcceptedUserId = userId }));
 
     public Task ReleaseAsync(string tenantId, Guid id, CancellationToken ct = default)
     {
@@ -177,7 +184,8 @@ internal sealed class InMemoryInvitationStore : IInvitationStore
 
     public Task<bool> TryRevokeAsync(string tenantId, Guid id, DateTimeOffset now, string? revokedBy, CancellationToken ct = default)
         => Task.FromResult(Update(tenantId, id,
-            r => r.AcceptedAtUtc is null && r.RevokedAtUtc is null,
+            r => r.RevokedAtUtc is null && r.AcceptedUserId is null
+                && (r.AcceptedAtUtc is not { } claimed || claimed > now - InvitationRules.AcceptInProgress),
             r => r with { RevokedAtUtc = now, RevokedBy = revokedBy }));
 
     private bool Update(string tenantId, Guid id, Func<InvitationRecord, bool> when, Func<InvitationRecord, InvitationRecord> change)

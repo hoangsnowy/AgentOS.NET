@@ -121,6 +121,14 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Security
 
+- **API tokens are under row-level security** like every other tenant table; no table is exempt any more (#337).
+- **Revoking an invitation also holds while somebody is using it** (#337): the account just made is taken back. So is one that
+  could not be recorded. When Keycloak's answer to "create this account" gets lost, the account is looked up instead of being
+  taken for not made; if that settles nothing, the audit trail names the account an administrator should look for.
+- **An invitation link no longer tells the invited address** (#337). The sign-up page asks for it, ten wrong addresses
+  close the link for an hour, and `email` is gone from the answer of `GET /v1/tenants/invitations/preview` (the security
+  exception of the [deprecation policy](docs/API.md#deprecation-policy)); clients ask the invitee.
+- Refused uses of an invitation leave one audit row per reason and hour, with a count, instead of one each (#337).
 - **A board id from a client must be the tenant's own.** Creating a session, and every route with a board id in its path,
   now answers 404 for another tenant's board; before, such an id read as a board nobody had restricted. No data of the
   other tenant was ever returned (row-level security hides its rows).
@@ -158,6 +166,8 @@ Everything on `main` before the first tagged release. AgentOS.NET has not shippe
 
 ### Migration notes
 
+- API tokens (#337): while an instance of an earlier version still runs beside the new one, it answers every API token with
+  401. Going back to an earlier version needs two SQL lines: [docs/ONPREM.md §4](docs/ONPREM.md#4-upgrade).
 - No tagged release to upgrade from, but existing deployments built from `main` need, before upgrading:
   `Hosting__PublicBaseUrl` set to the desktop's `https://` URL on both hosts (outside Development they refuse to
   start without it — the azd, compose and Helm templates now set it), the ingress ranges in

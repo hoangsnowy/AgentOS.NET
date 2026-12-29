@@ -32,6 +32,9 @@ public enum InvitationAcceptance
 
     /// <summary>The address is not the one the invitation was sent to.</summary>
     EmailMismatch = 6,
+
+    /// <summary>Too many wrong addresses were tried with this link (<see cref="InvitationAttempts"/>).</summary>
+    TooManyTries = 7,
 }
 
 /// <summary>The pure invitation rules (see the file header).</summary>
@@ -39,6 +42,11 @@ public static class InvitationRules
 {
     /// <summary>Longest address accepted (RFC 5321 path limit is 256; 320 = 64 local + @ + 255 domain).</summary>
     public const int MaxEmailLength = 320;
+
+    /// <summary>How long after its claim an accept may still be creating the account, so that a revoke can stop it. Well above
+    /// what the calls to Keycloak can take (each gives up after 30 s). A claim that is older, with no account bound to it, is one
+    /// whose account could not be recorded: used, and nothing to revoke.</summary>
+    public static readonly TimeSpan AcceptInProgress = TimeSpan.FromMinutes(10);
 
     /// <summary>The form an address is compared in: trimmed and lower-cased (culture-invariant).</summary>
     public static string NormalizeEmail(string? email)
@@ -83,6 +91,7 @@ public static class InvitationRules
         InvitationAcceptance.AlreadyUsed => "This invitation has already been used. Each invitation creates one account — sign in instead, or ask for a new invitation.",
         InvitationAcceptance.EmailRequired => "Enter the email address the invitation was sent to.",
         InvitationAcceptance.EmailMismatch => "This invitation was sent to a different email address. Use the address it was sent to, or ask for an invitation to yours.",
+        InvitationAcceptance.TooManyTries => "Too many wrong email addresses were tried with this link. Try again in an hour, or ask an administrator of the workspace for a new invitation.",
         _ => "This invitation link isn't valid. Ask an administrator of the workspace for a new one.",
     };
 }

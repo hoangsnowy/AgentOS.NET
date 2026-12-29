@@ -3,6 +3,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using AgentOs.SharedKernel.Hosting;
+using AgentOs.SharedKernel.Http;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
+using Polly;
 
 namespace AgentOs.ServiceDefaults;
 
@@ -60,7 +62,12 @@ public static class Extensions
 
         builder.Services.ConfigureHttpClientDefaults(http =>
         {
-            http.AddStandardResilienceHandler();
+            http.AddStandardResilienceHandler(o =>
+            {
+                // A request that must not be repeated (it creates something) says so: OutgoingRequests.SendOnce.
+                var transient = o.Retry.ShouldHandle;
+                o.Retry.ShouldHandle = args => args.Context.GetRequestMessage().IsSendOnce() ? ValueTask.FromResult(false) : transient(args);
+            });
             http.AddServiceDiscovery();
         });
 

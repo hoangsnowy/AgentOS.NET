@@ -5,10 +5,11 @@
 //     behind the app's back (by the database owner) is reported at its position, and so is a row the app role inserts
 //     with no chain link after the chain started;
 //   • invitations: the row is invisible to another tenant's session; of N concurrent accepts exactly one claims it; a
-//     released claim can be taken again; a used invitation can't be revoked; the whole service flow on the EF store
+//     released claim can be taken again; a used invitation can't be revoked; of a revoke and the binding of the new account
+//     racing for one row exactly one wins, and a released claim stays revoked (#337); the whole service flow on the EF store
 //     refuses a second use and the wrong address.
 //   • API tokens: validated with no tenant in the flow (auth runs before a principal exists), the use is recorded under
-//     the token's own tenant, never under the flow's.
+//     the token's own tenant, never under the flow's; no other tenant's flow, and none without a tenant, sees the row (#337).
 //   Gate: RUN_AGENTOS_E2E_REAL=true and AGENTOS_PG_CONN (a server the test may CREATE / DROP DATABASE on). Zero residue.
 
 using System;
@@ -116,8 +117,8 @@ public sealed class AuditAndInvitationsRealPostgresTests
                     [ApiTokenScopes.Read, ApiTokenScopes.Run], 30, new ApiTokenActor("admin", "admin-1", IsAdmin: true)));
             }
 
-            // Authentication runs before the request has a principal: no tenant in the flow. The prefix lookup is
-            // exempt from RLS; the use is recorded under the token's own tenant.
+            // Authentication runs before the request has a principal: no tenant in the flow. The prefix lookup has its own
+            // platform scope; the use is recorded under the token's own tenant.
             await using (var db = new TenantsDbContext(options))
             {
                 var identity = await Tokens(db).ValidateAsync(token, new ApiTokenUse("203.0.113.9", "tests"));
@@ -135,6 +136,40 @@ public sealed class AuditAndInvitationsRealPostgresTests
             }
             (await SequencesAsync(cs, B)).ShouldBeEmpty();
             (await VerifyAsync(options, A)).Intact.ShouldBeTrue();
+
+            // #337: the database hides the row, not the WHERE clause: B's flow and a flow without a tenant read no token at
+            // all, and B's administrator can neither list nor revoke A's by naming A.
+            var b = new ApiTokenActor("eve", "eve-1", IsAdmin: true);
+            await using (var db = new TenantsDbContext(options))
+            {
+                (await db.ApiTokens.CountAsync()).ShouldBe(0);
+                using (AmbientIdentity.Push(B, null))
+                {
+                    (await db.ApiTokens.CountAsync()).ShouldBe(0);
+                    (await Tokens(db).ListAsync(A, b)).ShouldBeEmpty();
+                    (await Tokens(db).RevokeForOwnerAsync(A, "admin-1", "eve")).ShouldBe(0);
+                }
+                using (AmbientIdentity.Push(A, null))
+                {
+                    var own = (await Tokens(db).ListAsync(A, b)).ShouldHaveSingleItem();
+                    using (AmbientIdentity.Push(B, null)) { (await Tokens(db).RevokeAsync(A, own.Id, b)).ShouldBeFalse(); }
+                    (await Tokens(db).RevokeAsync(A, own.Id, b)).ShouldBeTrue();
+                }
+            }
+            await using (var db = new TenantsDbContext(options))
+            {
+                (await Tokens(db).ValidateAsync(token)).ShouldBeNull();   // revoked
+
+                // A caller with no tenant of its own that names one (a job, a hub) still reaches that tenant's tokens. Else
+                // removing a member would report "0 revoked" and leave their tokens working.
+                var bob = new ApiTokenActor("bob", "bob-1", IsAdmin: false, ["developer"]);
+                var (_, personal) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "laptop", ApiTokenKind.Personal, [ApiTokenScopes.Read], 30, bob));
+                (await Tokens(db).ListAsync(A, bob)).ShouldHaveSingleItem().Name.ShouldBe("laptop");
+                var (old, _) = await Tokens(db).CreateAsync(new ApiTokenRequest(A, "old laptop", ApiTokenKind.Personal, [ApiTokenScopes.Read], 30, bob));
+                (await Tokens(db).RevokeAsync(A, old.Id, bob)).ShouldBeTrue();
+                (await Tokens(db).RevokeForOwnerAsync(A, "bob-1", "admin")).ShouldBe(1);
+                (await Tokens(db).ValidateAsync(personal)).ShouldBeNull();
+            }
         });
 
         static ApiTokenService Tokens(TenantsDbContext db)
@@ -186,6 +221,60 @@ public sealed class AuditAndInvitationsRealPostgresTests
                 (await invitations.TryRevokeAsync(A, id, now, "admin-1")).ShouldBeFalse();
                 (await invitations.TryClaimAsync(A, id, now.AddMinutes(1))).ShouldBeFalse();
             }
+        });
+    }
+
+    [Fact]
+    public async Task InvitationStore_OnRealPostgres_ARevokeRacingAnAccept_ExactlyOneWins()
+    {
+        var server = RowLevelSecurityStageTwoRealPostgresTests.ServerConnection ?? string.Empty;
+        if (server.Length == 0) { Assert.Skip("RUN_AGENTOS_E2E_REAL + AGENTOS_PG_CONN required."); }
+
+        await WithTenantsDatabaseAsync(server, async (_, options) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            using var bound = RowLevelSecurity.TenantScope(A);
+            var revokes = 0;
+
+            // Every step on its own connection, as two requests would have.
+            async Task<TResult> OnStoreAsync<TResult>(Func<EfInvitationStore, Task<TResult>> step)
+            {
+                await using var db = new TenantsDbContext(options);
+                return await step(new EfInvitationStore(db));
+            }
+
+            async Task<Guid> ClaimedAsync(DateTimeOffset at)
+            {
+                var id = Guid.NewGuid();
+                await OnStoreAsync(async s =>
+                {
+                    await s.AddAsync(new InvitationRecord(id, A, "bob@acme.test", "bob@acme.test", "member", "admin-1", at, at.AddHours(1)));
+                    return await s.TryClaimAsync(A, id, at);
+                });
+                return id;
+            }
+
+            for (var round = 0; round < 40; round++)
+            {
+                var id = await ClaimedAsync(now);
+                var bind = Task.Run(() => OnStoreAsync(s => s.CompleteAsync(A, id, "kc-bob")));
+                var revoke = Task.Run(() => OnStoreAsync(s => s.TryRevokeAsync(A, id, now, "admin-1")));
+                (await bind).ShouldNotBe(await revoke);
+                (await OnStoreAsync(s => s.GetAsync(A, id)))!.StatusAt(now).ShouldBe(await revoke ? InvitationStatus.Revoked : InvitationStatus.Accepted);
+                if (await revoke) { revokes++; }
+            }
+            TestContext.Current.SendDiagnosticMessage($"{revokes} of 40 rounds went to the revoke");
+
+            // The accept failed after the revoke: giving the claim back doesn't reopen the link.
+            var released = await ClaimedAsync(now);
+            (await OnStoreAsync(s => s.TryRevokeAsync(A, released, now, "admin-1"))).ShouldBeTrue();
+            await OnStoreAsync(async s => { await s.ReleaseAsync(A, released); return true; });
+            (await OnStoreAsync(s => s.GetAsync(A, released)))!.StatusAt(now).ShouldBe(InvitationStatus.Revoked);
+            (await OnStoreAsync(s => s.TryClaimAsync(A, released, now))).ShouldBeFalse();
+
+            // A claim nobody finished is used, not revocable, once no accept can still be running.
+            var old = await ClaimedAsync(now - InvitationRules.AcceptInProgress);
+            (await OnStoreAsync(s => s.TryRevokeAsync(A, old, now, "admin-1"))).ShouldBeFalse();
         });
     }
 

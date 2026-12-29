@@ -1,7 +1,7 @@
 // EF Core DbContext for the Tenants module. Owns `tenants.tenants` (admin-scoped registry, no
 // global query filter — every admin endpoint guards on the Admin policy), the audit trail (append-only, hash-chained)
-// and invitations; audit_events + invitations are under RLS (ADR-0012), api_tokens is exempt (looked up by prefix
-// before any tenant is known).
+// and invitations; audit_events, invitations and api_tokens are under RLS (ADR-0012) — a token's prefix is looked up in a
+// platform scope, before any tenant is known.
 
 using AgentOs.Modules.Tenants.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
